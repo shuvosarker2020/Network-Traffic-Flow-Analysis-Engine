@@ -6,16 +6,44 @@ Resolves router IP and ifIndex to device hostname, vendor, site, interface name,
 import json
 import os
 import logging
+import yaml
 from typing import Dict, Any, Optional
+
+from enrichment.snmp_poller import poll_device_snmp
 
 logger = logging.getLogger("AegisFlow.SNMPCache")
 
 class SNMPTelemetryCache:
     def __init__(self, devices_file: str = "config/devices.json", interfaces_file: str = "config/interfaces.json"):
+        self.devices_file = devices_file
+        self.interfaces_file = interfaces_file
         self.devices: Dict[str, Dict[str, Any]] = {}
         self.device_by_ip: Dict[str, Dict[str, Any]] = {}
         self.interfaces: Dict[str, Dict[str, Any]] = {}
+        self.default_snmp_community: str = ""
+        self._load_default_snmp()
         self.load_metadata(devices_file, interfaces_file)
+
+    def _load_default_snmp(self):
+        if os.path.exists("config/config.yaml"):
+            try:
+                with open("config/config.yaml", "r", encoding="utf-8") as f:
+                    cfg = yaml.safe_load(f) or {}
+                    self.default_snmp_community = str(
+                        cfg.get("enrichment", {}).get("default_snmp_community", "") or ""
+                    ).strip()
+            except Exception:
+                pass
+
+    def save_metadata(self):
+        try:
+            os.makedirs(os.path.dirname(self.devices_file) or "config", exist_ok=True)
+            with open(self.devices_file, "w", encoding="utf-8") as f:
+                json.dump(self.devices, f, indent=2)
+            with open(self.interfaces_file, "w", encoding="utf-8") as f:
+                json.dump(self.interfaces, f, indent=2)
+        except Exception as e:
+            logger.error(f"Failed to save SNMP metadata: {e}")
 
     def load_metadata(self, devices_file: str, interfaces_file: str):
         if os.path.exists(devices_file):
@@ -41,6 +69,7 @@ class SNMPTelemetryCache:
         if not dev and exporter_ip and exporter_ip != "0.0.0.0":
             # Auto-discover and register any router streaming flows immediately
             dev_id = f"dev-{exporter_ip.replace('.', '-')}"
+            has_default_comm = bool(self.default_snmp_community)
             new_dev = {
                 "device_id": dev_id,
                 "hostname": f"router-{exporter_ip}",
@@ -53,13 +82,87 @@ class SNMPTelemetryCache:
                 "country": "LOCAL",
                 "flow_protocol": "NetFlow / IPFIX",
                 "sampling_rate": 1000,
-                "status": "ONLINE"
+                "status": "ONLINE",
+                "snmp_community": self.default_snmp_community,
+                "snmp_version": "v2c",
+                "snmp_port": 161,
+                "snmp_enabled": has_default_comm,
+                "snmp_status": "PENDING_POLL" if has_default_comm else "NOT_CONFIGURED",
+                "last_snmp_poll": None,
             }
             self.devices[dev_id] = new_dev
             self.device_by_ip[exporter_ip] = new_dev
+            self.save_metadata()
             logger.info(f"Auto-discovered and registered new flow exporter router: {exporter_ip} ({dev_id})")
             return new_dev
         return dev
+
+    def update_device_snmp(
+        self,
+        device_id: str,
+        snmp_community: str,
+        snmp_version: str = "v2c",
+        snmp_port: int = 161,
+        snmp_enabled: Optional[bool] = None,
+        hostname: Optional[str] = None,
+        vendor: Optional[str] = None,
+        site: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        dev = self.devices.get(device_id)
+        if not dev:
+            return None
+        comm = (snmp_community or "").strip()
+        dev["snmp_community"] = comm
+        dev["snmp_version"] = snmp_version or "v2c"
+        dev["snmp_port"] = int(snmp_port or 161)
+        if snmp_enabled is not None:
+            dev["snmp_enabled"] = bool(snmp_enabled and comm)
+        else:
+            dev["snmp_enabled"] = bool(comm)
+        dev["snmp_status"] = "PENDING_POLL" if dev["snmp_enabled"] else "NOT_CONFIGURED"
+        if hostname:
+            dev["hostname"] = hostname.strip()
+        if vendor:
+            dev["vendor"] = vendor.strip()
+        if site:
+            dev["site"] = site.strip()
+        self.device_by_ip[dev["ip"]] = dev
+        self.save_metadata()
+        return dev
+
+    def poll_device_and_update(self, device_id: str, timeout: float = 2.5) -> Dict[str, Any]:
+        dev = self.devices.get(device_id)
+        if not dev:
+            return {"status": "ERROR", "message": f"Device {device_id} not found"}
+        comm = (dev.get("snmp_community") or "").strip()
+        if not comm:
+            return {"status": "ERROR", "message": "SNMP community is not configured for this device"}
+
+        ip = dev["ip"]
+        port = int(dev.get("snmp_port") or 161)
+        try:
+            res = poll_device_snmp(ip, comm, port=port, timeout=timeout, prev_interfaces=self.interfaces)
+            if res.get("sys_name"):
+                dev["hostname"] = res["sys_name"]
+            dev["last_snmp_poll"] = res["polled_at"]
+            dev["snmp_status"] = "OK" if res["interface_count"] > 0 else "NO_INTERFACES"
+            for key, if_info in res["interfaces"].items():
+                if_info["device_id"] = device_id
+                if_info["site"] = dev.get("site", "Default Site")
+                self.interfaces[key] = if_info
+            self.save_metadata()
+            return {
+                "status": "SUCCESS",
+                "device_id": device_id,
+                "hostname": dev["hostname"],
+                "interface_count": res["interface_count"],
+                "polled_at": res["polled_at"],
+            }
+        except Exception as e:
+            dev["snmp_status"] = f"ERROR: {str(e)[:60]}"
+            self.save_metadata()
+            logger.warning(f"SNMP poll failed for {ip} ({device_id}): {e}")
+            return {"status": "ERROR", "device_id": device_id, "message": str(e)}
 
     def get_interface(self, exporter_ip: str, if_index: int) -> Dict[str, Any]:
         key = f"{exporter_ip}:{if_index}"

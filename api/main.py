@@ -131,6 +131,22 @@ async def attack_campaign_worker():
         except Exception as e:
             logger.error(f"Error in attack campaign worker: {e}")
 
+async def snmp_polling_worker():
+    """Periodically polls SNMPv2c interface stats & descriptions for SNMP-enabled devices."""
+    await asyncio.sleep(10)
+    while True:
+        try:
+            loop = asyncio.get_running_loop()
+            for dev_id, dev in list(snmp_cache.devices.items()):
+                if dev.get("snmp_enabled") and dev.get("snmp_community"):
+                    await loop.run_in_executor(None, snmp_cache.poll_device_and_update, dev_id, 2.0)
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.debug(f"SNMP polling loop error: {e}")
+            await asyncio.sleep(60)
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Initializing AegisFlow Network Intelligence Engine...")
@@ -147,11 +163,12 @@ async def lifespan(app: FastAPI):
     # Start UDP Flow Listeners
     await listener_mgr.start_listeners(config)
 
-    # Start background ingestion, ticker, and report scheduler tasks
+    # Start background ingestion, ticker, SNMP poller, and report scheduler tasks
     worker_task = asyncio.create_task(ingestion_worker())
     ticker_task = asyncio.create_task(live_traffic_ticker())
     scheduler_task = asyncio.create_task(report_scheduler.start())
     attack_task = asyncio.create_task(attack_campaign_worker())
+    snmp_task = asyncio.create_task(snmp_polling_worker())
 
     yield
 
@@ -162,6 +179,7 @@ async def lifespan(app: FastAPI):
     ticker_task.cancel()
     scheduler_task.cancel()
     attack_task.cancel()
+    snmp_task.cancel()
     storage.close()
 
 app = FastAPI(title="AegisFlow Network Intelligence Engine", version="2.0", lifespan=lifespan)
@@ -284,8 +302,52 @@ def get_peering_summary(minutes: int = 60):
     return peering_analyzer.get_transit_vs_peering_summary(minutes=minutes)
 
 @app.get("/api/v1/interfaces/utilization")
-def get_interface_utilization(limit: int = 50, minutes: int = 15):
-    return interface_analyzer.get_interface_utilization(limit=limit, minutes=minutes)
+def get_interface_utilization(
+    limit: int = 50,
+    minutes: int = 15,
+    device_name: str = None,
+    if_description: str = None,
+):
+    return interface_analyzer.get_interface_utilization(
+        limit=limit,
+        minutes=minutes,
+        device_name=device_name,
+        if_description=if_description,
+    )
+
+@app.get("/api/v1/interfaces/utilization/export")
+def export_interface_utilization_csv(
+    minutes: int = 60,
+    device_name: str = None,
+    if_description: str = None,
+):
+    import csv, io
+    from fastapi.responses import Response
+    rows = interface_analyzer.get_interface_utilization(
+        limit=500,
+        minutes=minutes,
+        device_name=device_name,
+        if_description=if_description,
+    )
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        "Device Hostname", "Device IP", "Site", "Vendor",
+        "Interface Name", "Interface Description (ifAlias)", "Capacity", "Oper Status",
+        "Flow IN Mbps", "SNMP IN Mbps", "SNMP OUT Mbps", "Utilization %", "Health Status"
+    ])
+    for r in rows:
+        writer.writerow([
+            r.get("device_name"), r.get("device_ip"), r.get("site"), r.get("vendor"),
+            r.get("if_name"), r.get("if_alias"), r.get("speed_readable"), r.get("oper_status", "UP"),
+            r.get("current_in_mbps", 0), r.get("snmp_in_mbps", 0), r.get("snmp_out_mbps", 0),
+            r.get("utilization_pct", 0), r.get("status")
+        ])
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=aegisflow_interface_utilization.csv"},
+    )
 
 @app.get("/api/v1/site-to-site")
 def get_site_to_site(minutes: int = 60):
@@ -347,37 +409,100 @@ def get_devices(limit: int = 100, vendor: str = None, site: str = None):
         devices = [d for d in devices if d.get("vendor", "").lower() == vendor.lower()]
     if site:
         devices = [d for d in devices if site.lower() in d.get("site", "").lower()]
+    safe_devices = []
+    for d in devices[:limit]:
+        item = dict(d)
+        comm = item.pop("snmp_community", "")
+        item["snmp_configured"] = bool(comm)
+        item["snmp_community_masked"] = ("••••" + comm[-2:]) if len(comm) > 2 else ("••••" if comm else "")
+        safe_devices.append(item)
     return {
         "total_count": len(snmp_cache.devices),
         "filtered_count": len(devices),
-        "devices": devices[:limit]
+        "devices": safe_devices
     }
 
 @app.post("/api/v1/devices")
 async def add_or_update_device(request: Request):
-    """Allows optional manual registration or metadata override for an exporter router."""
+    """Allows optional manual registration or metadata override for an exporter router, including SNMP community."""
     req = await request.json()
     ip = req.get("ip")
     if not ip:
         return JSONResponse(status_code=400, content={"error": "Device IP is required"})
     dev_id = req.get("device_id") or f"dev-{ip.replace('.', '-')}"
+    existing = snmp_cache.devices.get(dev_id, {})
+    comm = (req.get("snmp_community") if req.get("snmp_community") is not None else existing.get("snmp_community", "")) or ""
+    comm = str(comm).strip()
+    snmp_enabled = bool(req.get("snmp_enabled", bool(comm))) and bool(comm)
     dev_entry = {
         "device_id": dev_id,
-        "hostname": req.get("hostname", f"router-{ip}"),
+        "hostname": req.get("hostname") or existing.get("hostname") or f"router-{ip}",
         "ip": ip,
-        "vendor": req.get("vendor", "Cisco"),
-        "model": req.get("model", "Core Router"),
-        "role": req.get("role", "Edge / Peering"),
-        "site": req.get("site", "Central DC"),
-        "city": req.get("city", "Unknown"),
-        "country": req.get("country", "US"),
-        "flow_protocol": req.get("flow_protocol", "IPFIX / NetFlow"),
-        "sampling_rate": int(req.get("sampling_rate", 1000)),
-        "status": "ONLINE"
+        "vendor": req.get("vendor") or existing.get("vendor") or "Cisco",
+        "model": req.get("model") or existing.get("model") or "Core Router",
+        "role": req.get("role") or existing.get("role") or "Edge / Peering",
+        "site": req.get("site") or existing.get("site") or "Central DC",
+        "city": req.get("city") or existing.get("city") or "Unknown",
+        "country": req.get("country") or existing.get("country") or "US",
+        "flow_protocol": req.get("flow_protocol") or existing.get("flow_protocol") or "IPFIX / NetFlow",
+        "sampling_rate": int(req.get("sampling_rate") or existing.get("sampling_rate") or 1000),
+        "status": "ONLINE",
+        "snmp_community": comm,
+        "snmp_version": req.get("snmp_version") or existing.get("snmp_version") or "v2c",
+        "snmp_port": int(req.get("snmp_port") or existing.get("snmp_port") or 161),
+        "snmp_enabled": snmp_enabled,
+        "snmp_status": "PENDING_POLL" if snmp_enabled else "NOT_CONFIGURED",
+        "last_snmp_poll": existing.get("last_snmp_poll"),
     }
     snmp_cache.devices[dev_id] = dev_entry
     snmp_cache.device_by_ip[ip] = dev_entry
-    return {"status": "SUCCESS", "device": dev_entry}
+    snmp_cache.save_metadata()
+
+    poll_result = None
+    if req.get("poll_now") and snmp_enabled:
+        loop = asyncio.get_running_loop()
+        poll_result = await loop.run_in_executor(None, snmp_cache.poll_device_and_update, dev_id, 2.5)
+
+    safe_dev = dict(dev_entry)
+    safe_dev.pop("snmp_community", None)
+    safe_dev["snmp_configured"] = bool(comm)
+    return {"status": "SUCCESS", "device": safe_dev, "poll_result": poll_result}
+
+@app.post("/api/v1/devices/{device_id}/snmp")
+async def configure_device_snmp(device_id: str, request: Request):
+    """Configures SNMP community & metadata on a flow-discovered or manual device, optionally polling immediately."""
+    req = await request.json()
+    dev = snmp_cache.update_device_snmp(
+        device_id=device_id,
+        snmp_community=req.get("snmp_community", ""),
+        snmp_version=req.get("snmp_version", "v2c"),
+        snmp_port=int(req.get("snmp_port", 161) or 161),
+        snmp_enabled=req.get("snmp_enabled"),
+        hostname=req.get("hostname"),
+        vendor=req.get("vendor"),
+        site=req.get("site"),
+    )
+    if not dev:
+        return JSONResponse(status_code=404, content={"error": f"Device {device_id} not found"})
+
+    poll_result = None
+    if req.get("poll_now") and dev.get("snmp_enabled"):
+        loop = asyncio.get_running_loop()
+        poll_result = await loop.run_in_executor(None, snmp_cache.poll_device_and_update, device_id, 2.5)
+
+    safe_dev = dict(dev)
+    comm = safe_dev.pop("snmp_community", "")
+    safe_dev["snmp_configured"] = bool(comm)
+    return {"status": "SUCCESS", "device": safe_dev, "poll_result": poll_result}
+
+@app.post("/api/v1/devices/{device_id}/snmp/poll")
+async def poll_device_snmp_endpoint(device_id: str):
+    """Triggers an immediate SNMPv2c poll for interface descriptions, speeds, and traffic counters."""
+    loop = asyncio.get_running_loop()
+    result = await loop.run_in_executor(None, snmp_cache.poll_device_and_update, device_id, 2.5)
+    if result.get("status") != "SUCCESS":
+        return JSONResponse(status_code=400, content=result)
+    return result
 
 @app.get("/api/v1/raw-flows")
 def get_raw_flows(limit: int = 50, src_ip: str = None, dst_ip: str = None, protocol: int = None, dscp: int = None, start_time: str = None, end_time: str = None):

@@ -240,6 +240,16 @@ class ReportManager:
             for c in top_convs[:6]
         ]) or "<tr><td colspan='4' style='padding:12px; text-align:center; color:#64748b;'>No IP conversations in subset</td></tr>"
 
+        if_rows = "".join([
+            f"<tr><td style='padding:8px; border-bottom:1px solid #1e293b; color:#e2e8f0; font-weight:bold;'>{i.get('device_name')}</td>"
+            f"<td style='padding:8px; border-bottom:1px solid #1e293b; color:#38bdf8; font-family:monospace;'>{i.get('in_if_name')}</td>"
+            f"<td style='padding:8px; border-bottom:1px solid #1e293b; color:#cbd5e1;'>{i.get('if_alias') or '-'}</td>"
+            f"<td style='padding:8px; border-bottom:1px solid #1e293b; color:#94a3b8;'>{i.get('speed_readable', '100GE')}</td>"
+            f"<td style='padding:8px; border-bottom:1px solid #1e293b; text-align:right; color:#10b981; font-weight:bold;'>{i.get('mbps')} Mbps</td>"
+            f"<td style='padding:8px; border-bottom:1px solid #1e293b; text-align:right; color:#f59e0b; font-weight:bold;'>{i.get('utilization_pct', 0)}%</td></tr>"
+            for i in top_ifs[:15]
+        ]) or "<tr><td colspan='6' style='padding:12px; text-align:center; color:#64748b;'>No interface utilization data in subset</td></tr>"
+
         html = f"""
         <!DOCTYPE html>
         <html>
@@ -329,6 +339,24 @@ class ReportManager:
                   <tbody>{conv_rows}</tbody>
                 </table>
               </div>
+
+              <!-- Interface-Wise Traffic Utilization & Description -->
+              <div class="card">
+                <div class="card-header">Interface-Wise Traffic Utilization & Description</div>
+                <table>
+                  <thead>
+                    <tr style="text-align: left; color: #94a3b8; border-bottom: 1px solid #1e293b;">
+                      <th style="padding: 8px;">Device Hostname</th>
+                      <th style="padding: 8px;">Interface</th>
+                      <th style="padding: 8px;">Description (ifAlias)</th>
+                      <th style="padding: 8px;">Capacity</th>
+                      <th style="padding: 8px; text-align: right;">Throughput</th>
+                      <th style="padding: 8px; text-align: right;">Utilization</th>
+                    </tr>
+                  </thead>
+                  <tbody>{if_rows}</tbody>
+                </table>
+              </div>
             </div>
             <div class="footer">
               AegisFlow Network Intelligence & Observability Platform · Generated at {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(run.get('timestamp')))}
@@ -367,6 +395,21 @@ class ReportManager:
                 c.get("src_ip"), c.get("src_country"), c.get("src_as_name"),
                 c.get("dst_ip"), c.get("dst_country"), c.get("dst_as_name"),
                 c.get("application"), c.get("protocol"), c.get("mbps"), c.get("packets")
+            ])
+
+        writer.writerow([])
+        writer.writerow(["=== Interface-Wise Traffic Utilization ==="])
+        writer.writerow(["Device Hostname", "Interface", "Interface Description", "Capacity", "Flow Mbps", "SNMP IN Mbps", "SNMP OUT Mbps", "Utilization %"])
+        for iface in run.get("results", {}).get("top_interfaces", []):
+            writer.writerow([
+                iface.get("device_name"),
+                iface.get("in_if_name"),
+                iface.get("if_alias", ""),
+                iface.get("speed_readable", ""),
+                iface.get("mbps", 0),
+                iface.get("snmp_in_mbps", 0),
+                iface.get("snmp_out_mbps", 0),
+                iface.get("utilization_pct", 0),
             ])
 
         return output.getvalue()

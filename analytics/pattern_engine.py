@@ -198,11 +198,32 @@ class TrafficPatternEngine:
         if criteria.get("device_id"):
             clauses.append(f"device_id = '{criteria['device_id'].strip()}'")
         if criteria.get("device_name"):
-            clauses.append(f"device_name LIKE '%{criteria['device_name'].strip()}%'")
+            dev_q = str(criteria["device_name"]).strip().replace("'", "''").lower()
+            clauses.append(f"LOWER(device_name) LIKE '%{dev_q}%'")
         if criteria.get("in_if_name"):
-            clauses.append(f"in_if_name = '{criteria['in_if_name'].strip()}'")
+            if_q = str(criteria["in_if_name"]).strip().replace("'", "''").lower()
+            clauses.append(f"LOWER(in_if_name) LIKE '%{if_q}%'")
         if criteria.get("out_if_name"):
-            clauses.append(f"out_if_name = '{criteria['out_if_name'].strip()}'")
+            out_q = str(criteria["out_if_name"]).strip().replace("'", "''").lower()
+            clauses.append(f"LOWER(out_if_name) LIKE '%{out_q}%'")
+        if criteria.get("if_description"):
+            from enrichment.snmp_cache import snmp_cache
+            desc_q = str(criteria["if_description"]).strip().lower()
+            matched_pairs = []
+            for k, meta in snmp_cache.interfaces.items():
+                alias = str(meta.get("alias", "")).lower()
+                name = str(meta.get("name", "")).lower()
+                if desc_q in alias or desc_q in name:
+                    dev_id = meta.get("device_id") or snmp_cache.device_by_ip.get(meta.get("device_ip", ""), {}).get("device_id")
+                    if_idx = meta.get("if_index")
+                    if dev_id and if_idx is not None:
+                        matched_pairs.append(f"(device_id = '{dev_id}' AND in_ifindex = {int(if_idx)})")
+            safe_desc = desc_q.replace("'", "''")
+            if matched_pairs:
+                or_clause = " OR ".join(matched_pairs[:100])
+                clauses.append(f"({or_clause} OR LOWER(in_if_name) LIKE '%{safe_desc}%')")
+            else:
+                clauses.append(f"LOWER(in_if_name) LIKE '%{safe_desc}%'")
 
         # 5. Country Filters
         if criteria.get("src_country"):
@@ -308,20 +329,35 @@ class TrafficPatternEngine:
         """
         top_conversations = self.storage.query(sql_convs)
 
-        # 5. Interface Utilization in this pattern
+        # 5. Interface Utilization in this pattern (enriched with SNMP descriptions & capacity)
         sql_interfaces = f"""
         SELECT 
-            device_id, device_name, in_if_name, out_if_name, site,
+            device_id, device_name, in_ifindex, in_if_name, out_if_name, site,
             SUM(bytes) AS bytes,
             ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
             SUM(packets) AS packets
         FROM raw_flows
         WHERE {where_clause}
-        GROUP BY device_id, device_name, in_if_name, out_if_name, site
+        GROUP BY device_id, device_name, in_ifindex, in_if_name, out_if_name, site
         ORDER BY bytes DESC
-        LIMIT 10;
+        LIMIT 15;
         """
         top_interfaces = self.storage.query(sql_interfaces)
+        from enrichment.snmp_cache import snmp_cache
+        for iface in top_interfaces:
+            dev = snmp_cache.devices.get(iface.get("device_id", ""), {})
+            dev_ip = dev.get("ip", "0.0.0.0")
+            meta = snmp_cache.get_interface(dev_ip, int(iface.get("in_ifindex") or 0))
+            speed_bps = meta.get("speed_bps", 100_000_000_000)
+            flow_mbps = float(iface.get("mbps") or 0.0)
+            util_pct = round(min(100.0, ((flow_mbps * 1_000_000.0) / max(1, speed_bps)) * 100.0), 2)
+            iface["device_name"] = dev.get("hostname") or iface.get("device_name")
+            iface["in_if_name"] = meta.get("name") or iface.get("in_if_name")
+            iface["if_alias"] = meta.get("alias", "")
+            iface["speed_readable"] = meta.get("speed_readable", "100GE")
+            iface["utilization_pct"] = max(util_pct, float(meta.get("snmp_in_util_pct") or 0.0))
+            iface["snmp_in_mbps"] = meta.get("snmp_in_mbps", 0.0)
+            iface["snmp_out_mbps"] = meta.get("snmp_out_mbps", 0.0)
 
         # 6. Country Breakdown
         sql_countries = f"""

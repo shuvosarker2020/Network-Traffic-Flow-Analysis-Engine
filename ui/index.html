@@ -486,8 +486,16 @@
             <div>
               <label class="block text-slate-400 font-semibold mb-1">Exporter Device / Router</label>
               <select id="pat-device" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
-                <option value="">All Devices (1,000+)</option>
+                <option value="">All Devices</option>
               </select>
+            </div>
+            <div>
+              <label class="block text-slate-400 font-semibold mb-1">Device Hostname (Match)</label>
+              <input type="text" id="pat-device-name" placeholder="e.g. cisco-ny4-edge" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
+            </div>
+            <div>
+              <label class="block text-slate-400 font-semibold mb-1">Interface Description (ifAlias)</label>
+              <input type="text" id="pat-if-desc" placeholder="e.g. Transit to Tata / 100G" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
             </div>
 
             <!-- Row 3: Protocol, Application, DSCP, Time -->
@@ -1204,15 +1212,40 @@
       <!-- ================= TAB 4: INTERFACE UTILIZATION & SITE-TO-SITE ================= -->
       <section id="tab-interfaces" class="tab-pane hidden space-y-6">
         <div class="glass-card p-5 rounded-xl">
-          <div class="flex items-center justify-between mb-4">
+          <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-4">
             <div>
-              <h3 class="text-base font-semibold text-white">Interface-Level Utilization (IN / OUT Capacity)</h3>
-              <p class="text-xs text-slate-400">Monitoring 10G, 40G, 100G, and 400G ports across multi-vendor routers with saturation warnings (>80%)</p>
+              <h3 class="text-base font-semibold text-white">Interface-Level Utilization (NetFlow + SNMP IN/OUT)</h3>
+              <p class="text-xs text-slate-400">Monitoring interface speeds, SNMP descriptions (ifAlias), and traffic saturation (>80%)</p>
             </div>
-            <div class="flex items-center space-x-2 text-xs">
+            <div class="flex flex-wrap items-center gap-2 text-xs">
               <span class="px-2 py-1 rounded bg-red-500/20 text-red-400 border border-red-500/30 font-semibold"><i class="fa-solid fa-triangle-exclamation mr-1"></i> >80% Saturated</span>
               <span class="px-2 py-1 rounded bg-amber-500/20 text-amber-400 border border-amber-500/30 font-semibold">>65% Warning</span>
               <span class="px-2 py-1 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-semibold">Healthy</span>
+            </div>
+          </div>
+          <!-- Filter by Device Hostname & Interface Description + Report Actions -->
+          <div class="grid grid-cols-1 md:grid-cols-4 gap-3 bg-slate-900/60 p-3 rounded-xl border border-slate-800 mb-4 text-xs">
+            <div>
+              <label class="block text-slate-400 font-semibold mb-1">Filter by Device Hostname</label>
+              <input type="text" id="if-filter-hostname" placeholder="e.g. router-10.0.0.1" onkeyup="if(event.key==='Enter') loadInterfaces()" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
+            </div>
+            <div>
+              <label class="block text-slate-400 font-semibold mb-1">Filter by Interface Description</label>
+              <input type="text" id="if-filter-desc" placeholder="e.g. Transit, Customer, PNI" onkeyup="if(event.key==='Enter') loadInterfaces()" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
+            </div>
+            <div class="flex items-end space-x-2 md:col-span-2">
+              <button onclick="loadInterfaces()" class="px-3.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold flex items-center space-x-1.5">
+                <i class="fa-solid fa-filter"></i>
+                <span>Apply Filter</span>
+              </button>
+              <button onclick="openInterfaceUtilizationReportModal()" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center space-x-1.5">
+                <i class="fa-solid fa-file-circle-plus"></i>
+                <span>Create Utilization Report</span>
+              </button>
+              <button onclick="exportInterfaceUtilizationCSV()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold flex items-center space-x-1.5">
+                <i class="fa-solid fa-download text-cyan-400"></i>
+                <span>CSV</span>
+              </button>
             </div>
           </div>
           <div class="overflow-x-auto">
@@ -1577,6 +1610,10 @@
               <p class="text-xs text-slate-400">Cisco Systems, Juniper Networks, Huawei, Nokia TiMOS, ZTE, and MikroTik RouterOS devices</p>
             </div>
             <div class="flex items-center space-x-2">
+              <button onclick="openDeviceSnmpModal()" class="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center space-x-1.5">
+                <i class="fa-solid fa-plus"></i>
+                <span>Add Device / SNMP</span>
+              </button>
               <select id="filter-device-vendor" onchange="loadDevicesList()" class="bg-slate-900 border border-slate-700 text-xs text-slate-200 rounded px-2.5 py-1">
                 <option value="">All Vendors</option>
                 <option value="Auto-Discovered">⚡ Auto-Discovered Exporters</option>
@@ -1597,16 +1634,15 @@
                   <th class="pb-2">Hostname</th>
                   <th class="pb-2">Management IP</th>
                   <th class="pb-2">Vendor</th>
-                  <th class="pb-2">Model Hardware</th>
-                  <th class="pb-2">Role</th>
                   <th class="pb-2">Datacenter / Site</th>
                   <th class="pb-2">Protocol</th>
-                  <th class="pb-2">Sampling Rate</th>
-                  <th class="pb-2 text-center">Status</th>
+                  <th class="pb-2">SNMP Community</th>
+                  <th class="pb-2 text-center">SNMP Status</th>
+                  <th class="pb-2 text-center">Actions</th>
                 </tr>
               </thead>
               <tbody id="table-devices-list" class="divide-y divide-slate-800/60 font-mono">
-                <tr><td colspan="10" class="py-4 text-center text-slate-500">Loading devices...</td></tr>
+                <tr><td colspan="9" class="py-4 text-center text-slate-500">Loading devices...</td></tr>
               </tbody>
             </table>
           </div>
@@ -1721,6 +1757,8 @@
             <input type="text" id="rep-form-dst-prefix" placeholder="Dst Prefix (8.8.8.0/24)" class="bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
             <input type="text" id="rep-form-in-if" placeholder="Interface (e.g. 100GE1/0/1)" class="bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
             <input type="text" id="rep-form-country" placeholder="Dest Country (e.g. US)" class="bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
+            <input type="text" id="rep-form-device-name" placeholder="Device Hostname (e.g. cisco-ny4)" class="bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
+            <input type="text" id="rep-form-if-desc" placeholder="Interface Description (ifAlias)" class="bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500 md:col-span-2">
           </div>
         </div>
 
@@ -2117,6 +2155,74 @@ interface 100GE1/0/1
         <button id="btn-deploy-shift-modal" onclick="executeCurrentShift()" class="px-5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs flex items-center space-x-1.5 shadow-lg shadow-amber-600/30 transition">
           <i class="fa-solid fa-bolt"></i>
           <span>Deploy BGP Policy to Routers</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL: DEVICE & SNMP COMMUNITY CONFIGURATION ================= -->
+  <div id="modal-device-snmp" class="fixed inset-0 z-50 hidden bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass-card border border-cyan-500/40 rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div class="flex items-center space-x-2 text-cyan-400 font-bold text-sm">
+          <i class="fa-solid fa-network-wired"></i>
+          <span id="dev-snmp-modal-title">Configure Router &amp; SNMP Community</span>
+        </div>
+        <button onclick="closeDeviceSnmpModal()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="space-y-3 text-xs">
+        <input type="hidden" id="dev-snmp-id">
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-slate-300 font-semibold mb-1">Router Management IP *</label>
+            <input type="text" id="dev-snmp-ip" placeholder="e.g. 10.254.1.1" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-2 text-slate-100 outline-none focus:border-cyan-500 font-mono">
+          </div>
+          <div>
+            <label class="block text-slate-300 font-semibold mb-1">Device Hostname</label>
+            <input type="text" id="dev-snmp-hostname" placeholder="e.g. cisco-core-01" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-2 text-slate-100 outline-none focus:border-cyan-500">
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-slate-300 font-semibold mb-1">Vendor</label>
+            <select id="dev-snmp-vendor" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-2 text-slate-100 outline-none focus:border-cyan-500">
+              <option value="Cisco">Cisco</option>
+              <option value="Juniper">Juniper</option>
+              <option value="Huawei">Huawei</option>
+              <option value="Nokia">Nokia</option>
+              <option value="ZTE">ZTE</option>
+              <option value="MikroTik">MikroTik</option>
+              <option value="Auto-Discovered">Auto-Discovered</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-slate-300 font-semibold mb-1">Datacenter / Site</label>
+            <input type="text" id="dev-snmp-site" placeholder="e.g. Central DC" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-2 text-slate-100 outline-none focus:border-cyan-500">
+          </div>
+        </div>
+        <div class="p-3 bg-slate-900/70 rounded-xl border border-slate-800 space-y-3">
+          <span class="block text-[11px] font-bold text-cyan-400 uppercase">SNMPv2c Polling Settings (Interface Descriptions &amp; Utilization)</span>
+          <div class="grid grid-cols-3 gap-2">
+            <div class="col-span-2">
+              <label class="block text-slate-300 font-semibold mb-1">SNMP Community String</label>
+              <input type="password" id="dev-snmp-community" placeholder="e.g. public or noc-ro-comm" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-1.5 text-slate-100 outline-none focus:border-cyan-500 font-mono">
+            </div>
+            <div>
+              <label class="block text-slate-300 font-semibold mb-1">UDP Port</label>
+              <input type="number" id="dev-snmp-port" value="161" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-1.5 text-slate-100 outline-none focus:border-cyan-500 font-mono">
+            </div>
+          </div>
+          <label class="flex items-center space-x-2 text-slate-300 cursor-pointer">
+            <input type="checkbox" id="dev-snmp-poll-now" checked class="rounded border-slate-700 bg-slate-800 text-cyan-500">
+            <span>Poll router via SNMP immediately after saving (fetches <code class="text-cyan-400">sysName</code>, <code class="text-cyan-400">ifAlias</code>, <code class="text-cyan-400">ifHighSpeed</code>, &amp; traffic counters)</span>
+          </label>
+        </div>
+      </div>
+      <div class="flex items-center justify-end space-x-2 pt-2">
+        <button onclick="closeDeviceSnmpModal()" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold">Cancel</button>
+        <button onclick="submitDeviceSnmpConfig()" class="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center space-x-1.5 shadow-lg shadow-cyan-600/30">
+          <i class="fa-solid fa-floppy-disk"></i>
+          <span>Save &amp; Poll SNMP</span>
         </button>
       </div>
     </div>

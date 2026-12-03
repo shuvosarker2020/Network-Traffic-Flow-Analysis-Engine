@@ -3,6 +3,17 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.3.0] - 2026-12-03
+
+### Added
+- **Pure-Python SNMPv2c Poller (`enrichment/snmp_poller.py`)**: Polls `sysName`, `ifName`, `ifDescr`, `ifAlias` (Interface Description), `ifHighSpeed`/`ifSpeed`, `ifOperStatus`, and 64-bit `ifHCInOctets`/`ifHCOutOctets` counters over UDP 161 with zero external dependencies.
+- **Per-Device SNMP Community Configuration**:
+  - Auto-discovered flow devices and manually added devices now support inputting **SNMP Community**, **UDP Port**, and triggering immediate or periodic (60s) SNMP polling (`POST /api/v1/devices/{id}/snmp`, `POST /api/v1/devices/{id}/snmp/poll`, and `#modal-device-snmp` in the Devices tab).
+  - Supports optional global `enrichment.default_snmp_community` in `config/config.yaml` for automatic SNMP polling of newly discovered flow exporters.
+- **Interface-Wise Utilization & Description Reporting**:
+  - Added **Device Hostname** and **Interface Description (`ifAlias`)** filtering across Pattern Studio, Interface Utilization (`GET /api/v1/interfaces/utilization`), CSV Export (`GET /api/v1/interfaces/utilization/export`), and Automated Reports (`reports/report_manager.py`).
+  - HTML and CSV reports now include a dedicated **Interface-Wise Traffic Utilization & Description** table.
+
 ## [2.2.0] - 2026-12-03
 
 ### Added

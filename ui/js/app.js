@@ -247,8 +247,14 @@ async function loadPeering() {
 
 async function loadInterfaces() {
   try {
+    const devFilter = document.getElementById('if-filter-hostname')?.value.trim() || '';
+    const descFilter = document.getElementById('if-filter-desc')?.value.trim() || '';
+    const params = new URLSearchParams({ limit: '50', minutes: '15' });
+    if (devFilter) params.set('device_name', devFilter);
+    if (descFilter) params.set('if_description', descFilter);
+
     const [utilRes, siteRes] = await Promise.all([
-      fetch('/api/v1/interfaces/utilization?limit=30&minutes=15'),
+      fetch(`/api/v1/interfaces/utilization?${params.toString()}`),
       fetch('/api/v1/site-to-site?minutes=60')
     ]);
 
@@ -258,12 +264,19 @@ async function loadInterfaces() {
     updateSiteToSiteChart(sites);
 
     const tbody = document.getElementById('table-interface-util');
+    if (!utils || !utils.length) {
+      tbody.innerHTML = '<tr><td colspan="9" class="py-6 text-center text-slate-500">No interface utilization telemetry matching filter.</td></tr>';
+      return;
+    }
     tbody.innerHTML = utils.map(u => {
       const pct = u.utilization_pct;
       const isSaturated = u.status === 'SATURATED';
       const isWarning = u.status === 'WARNING';
       const barColor = isSaturated ? 'bg-red-500' : (isWarning ? 'bg-amber-500' : 'bg-cyan-500');
       const badgeClass = isSaturated ? 'bg-red-500/20 text-red-400 border-red-500/30' : (isWarning ? 'bg-amber-500/20 text-amber-400 border-amber-500/30' : 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30');
+      const snmpInfo = (u.snmp_in_mbps || u.snmp_out_mbps)
+        ? `<div class="text-[10px] text-slate-400">SNMP In: ${u.snmp_in_mbps} / Out: ${u.snmp_out_mbps} Mbps</div>`
+        : '';
 
       return `
         <tr class="hover:bg-slate-800/40">
@@ -271,9 +284,9 @@ async function loadInterfaces() {
           <td class="py-2.5"><span class="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] text-slate-300">${u.vendor}</span></td>
           <td class="py-2.5 text-slate-400">${u.site}</td>
           <td class="py-2.5 text-cyan-400">${u.if_name}</td>
-          <td class="py-2.5 text-slate-400 text-[11px] truncate max-w-xs">${u.if_alias}</td>
+          <td class="py-2.5 text-slate-300 text-[11px] truncate max-w-xs" title="${u.if_alias || ''}">${u.if_alias || '-'}</td>
           <td class="py-2.5 font-bold text-slate-300">${u.speed_readable}</td>
-          <td class="py-2.5 text-right font-semibold">${u.current_in_mbps} Mbps</td>
+          <td class="py-2.5 text-right font-semibold">${u.current_in_mbps} Mbps${snmpInfo}</td>
           <td class="py-2.5">
             <div class="flex items-center space-x-2">
               <div class="flex-1 bg-slate-800 rounded-full h-2 overflow-hidden">
@@ -711,24 +724,144 @@ async function loadDevicesList() {
     const data = await res.json();
 
     const tbody = document.getElementById('table-devices-list');
-    tbody.innerHTML = data.devices.map(d => `
+    tbody.innerHTML = data.devices.map(d => {
+      const snmpStatus = d.snmp_status || (d.snmp_configured ? 'PENDING_POLL' : 'NOT_CONFIGURED');
+      const snmpBadgeClass = snmpStatus === 'OK'
+        ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
+        : (snmpStatus.startsWith('ERROR') ? 'bg-red-500/20 text-red-400 border-red-500/30' : 'bg-slate-800 text-slate-400 border-slate-700');
+      const safeHost = (d.hostname || '').replace(/'/g, "\\'");
+      const safeSite = (d.site || '').replace(/'/g, "\\'");
+      const safeVendor = (d.vendor || '').replace(/'/g, "\\'");
+      return `
       <tr class="hover:bg-slate-800/40">
         <td class="py-2 text-cyan-400">${d.device_id}</td>
         <td class="py-2 font-semibold text-slate-200">${d.hostname}</td>
         <td class="py-2 text-slate-300">${d.ip}</td>
         <td class="py-2"><span class="px-2 py-0.5 rounded text-[10px] font-bold ${getVendorBadgeClass(d.vendor)}">${d.vendor}</span></td>
-        <td class="py-2 text-slate-400">${d.model}</td>
-        <td class="py-2 text-slate-300">${d.role}</td>
         <td class="py-2 text-slate-400">${d.site}</td>
         <td class="py-2 text-slate-300 font-semibold">${d.flow_protocol}</td>
-        <td class="py-2 text-slate-400">1 : ${d.sampling_rate}</td>
-        <td class="py-2 text-center"><span class="w-2 h-2 inline-block rounded-full bg-emerald-500 mr-1"></span> ONLINE</td>
+        <td class="py-2 text-slate-300">${d.snmp_configured ? `<span class="text-emerald-400">${d.snmp_community_masked}</span>` : '<span class="text-slate-500">Not Set</span>'}</td>
+        <td class="py-2 text-center"><span class="px-2 py-0.5 rounded text-[10px] font-bold border ${snmpBadgeClass}">${snmpStatus}</span></td>
+        <td class="py-2 text-center space-x-1">
+          <button onclick="openDeviceSnmpModal('${d.device_id}', '${d.ip}', '${safeHost}', '${safeVendor}', '${safeSite}', ${d.snmp_port || 161})" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-slate-700 text-[10px] font-semibold">SNMP Config</button>
+          ${d.snmp_configured ? `<button onclick="pollDeviceSnmpNow('${d.device_id}')" class="px-2 py-1 rounded bg-cyan-600/20 hover:bg-cyan-600/40 text-cyan-300 border border-cyan-500/40 text-[10px] font-semibold">Poll Now</button>` : ''}
+        </td>
       </tr>
-    `).join('') || '<tr><td colspan="10" class="py-4 text-center text-slate-500">No devices found</td></tr>';
+    `;
+    }).join('') || '<tr><td colspan="9" class="py-4 text-center text-slate-500">No devices found</td></tr>';
 
   } catch (e) {
     console.error('Failed to load devices:', e);
   }
+}
+
+function openDeviceSnmpModal(deviceId = '', ip = '', hostname = '', vendor = 'Cisco', site = 'Central DC', port = 161) {
+  document.getElementById('dev-snmp-id').value = deviceId;
+  const ipEl = document.getElementById('dev-snmp-ip');
+  ipEl.value = ip;
+  ipEl.readOnly = Boolean(deviceId);
+  document.getElementById('dev-snmp-hostname').value = hostname;
+  document.getElementById('dev-snmp-vendor').value = vendor || 'Cisco';
+  document.getElementById('dev-snmp-site').value = site || 'Central DC';
+  document.getElementById('dev-snmp-community').value = '';
+  document.getElementById('dev-snmp-port').value = port || 161;
+  document.getElementById('dev-snmp-modal-title').innerText = deviceId
+    ? `Configure SNMP for ${hostname || ip}`
+    : 'Add Router & Configure SNMP Community';
+  document.getElementById('modal-device-snmp').classList.remove('hidden');
+}
+
+function closeDeviceSnmpModal() {
+  document.getElementById('modal-device-snmp').classList.add('hidden');
+}
+
+async function submitDeviceSnmpConfig() {
+  const deviceId = document.getElementById('dev-snmp-id').value.trim();
+  const ip = document.getElementById('dev-snmp-ip').value.trim();
+  const hostname = document.getElementById('dev-snmp-hostname').value.trim();
+  const vendor = document.getElementById('dev-snmp-vendor').value;
+  const site = document.getElementById('dev-snmp-site').value.trim();
+  const community = document.getElementById('dev-snmp-community').value.trim();
+  const port = parseInt(document.getElementById('dev-snmp-port').value || '161', 10);
+  const pollNow = document.getElementById('dev-snmp-poll-now').checked;
+
+  if (!ip) {
+    showToast('Router Management IP is required', 'warning');
+    return;
+  }
+
+  try {
+    const endpoint = deviceId ? `/api/v1/devices/${deviceId}/snmp` : '/api/v1/devices';
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ip, hostname, vendor, site,
+        snmp_community: community,
+        snmp_port: port,
+        snmp_enabled: Boolean(community),
+        poll_now: pollNow && Boolean(community)
+      })
+    });
+    const data = await res.json();
+    if (data.status === 'SUCCESS') {
+      closeDeviceSnmpModal();
+      if (data.poll_result && data.poll_result.status === 'SUCCESS') {
+        showToast(`Saved & polled ${data.poll_result.interface_count} interfaces from ${data.poll_result.hostname}`, 'success');
+      } else if (data.poll_result && data.poll_result.status === 'ERROR') {
+        showToast(`SNMP saved, but poll failed: ${data.poll_result.message}`, 'warning');
+      } else {
+        showToast('Device & SNMP configuration saved', 'success');
+      }
+      loadDevicesList();
+    } else {
+      showToast(data.error || 'Failed to save device SNMP settings', 'error');
+    }
+  } catch (e) {
+    console.error('Save SNMP failed:', e);
+    showToast('Error saving device SNMP config', 'error');
+  }
+}
+
+async function pollDeviceSnmpNow(deviceId) {
+  showToast(`Polling SNMP on ${deviceId}...`, 'info');
+  try {
+    const res = await fetch(`/api/v1/devices/${deviceId}/snmp/poll`, { method: 'POST' });
+    const data = await res.json();
+    if (data.status === 'SUCCESS') {
+      showToast(`Polled ${data.interface_count} interfaces (${data.hostname})`, 'success');
+      loadDevicesList();
+    } else {
+      showToast(`SNMP poll failed: ${data.message || 'Unreachable'}`, 'error');
+      loadDevicesList();
+    }
+  } catch (e) {
+    showToast('SNMP poll request failed', 'error');
+  }
+}
+
+function openInterfaceUtilizationReportModal() {
+  const devName = document.getElementById('if-filter-hostname')?.value.trim() || '';
+  const ifDesc = document.getElementById('if-filter-desc')?.value.trim() || '';
+  if (document.getElementById('rep-form-device-name')) document.getElementById('rep-form-device-name').value = devName;
+  if (document.getElementById('rep-form-if-desc')) document.getElementById('rep-form-if-desc').value = ifDesc;
+  const parts = [];
+  if (devName) parts.push(`Device ${devName}`);
+  if (ifDesc) parts.push(`Interface "${ifDesc}"`);
+  document.getElementById('rep-form-name').value = parts.length
+    ? `Interface Utilization Report (${parts.join(' / ')})`
+    : 'Interface Traffic Utilization Report';
+  document.getElementById('rep-form-desc').value = 'Automated interface-wise traffic utilization & SNMP description report.';
+  openCreateReportModal();
+}
+
+function exportInterfaceUtilizationCSV() {
+  const devName = document.getElementById('if-filter-hostname')?.value.trim() || '';
+  const ifDesc = document.getElementById('if-filter-desc')?.value.trim() || '';
+  const params = new URLSearchParams({ minutes: '60' });
+  if (devName) params.set('device_name', devName);
+  if (ifDesc) params.set('if_description', ifDesc);
+  window.location.href = `/api/v1/interfaces/utilization/export?${params.toString()}`;
 }
 
 function getVendorBadgeClass(vendor) {
@@ -1095,6 +1228,8 @@ async function executePatternQuery() {
     dst_prefix: document.getElementById('pat-dst-prefix').value || null,
     in_if_name: document.getElementById('pat-in-if').value || null,
     device_id: document.getElementById('pat-device').value || null,
+    device_name: document.getElementById('pat-device-name')?.value.trim() || null,
+    if_description: document.getElementById('pat-if-desc')?.value.trim() || null,
     application: document.getElementById('pat-app').value || null,
     dscp: document.getElementById('pat-dscp').value !== "" ? parseInt(document.getElementById('pat-dscp').value) : null,
     flow_direction: document.getElementById('pat-direction').value || null,
@@ -1188,6 +1323,8 @@ function resetPatternFilterFields() {
   document.getElementById('pat-dst-prefix').value = '';
   document.getElementById('pat-in-if').value = '';
   document.getElementById('pat-device').value = '';
+  if (document.getElementById('pat-device-name')) document.getElementById('pat-device-name').value = '';
+  if (document.getElementById('pat-if-desc')) document.getElementById('pat-if-desc').value = '';
   document.getElementById('pat-app').value = '';
   document.getElementById('pat-dscp').value = '';
   document.getElementById('pat-direction').value = '';
@@ -1662,6 +1799,8 @@ function openCreateReportModalWithCurrentFilters() {
   document.getElementById('rep-form-dst-prefix').value = document.getElementById('pat-dst-prefix').value;
   document.getElementById('rep-form-in-if').value = document.getElementById('pat-in-if').value;
   document.getElementById('rep-form-country').value = document.getElementById('pat-dst-country').value;
+  if (document.getElementById('rep-form-device-name')) document.getElementById('rep-form-device-name').value = document.getElementById('pat-device-name')?.value || '';
+  if (document.getElementById('rep-form-if-desc')) document.getElementById('rep-form-if-desc').value = document.getElementById('pat-if-desc')?.value || '';
   document.getElementById('rep-form-window').value = document.getElementById('pat-time').value;
 
   const desc = [];
@@ -1669,6 +1808,8 @@ function openCreateReportModalWithCurrentFilters() {
   if (document.getElementById('pat-dst-as').value) desc.push(`Dst AS${document.getElementById('pat-dst-as').value}`);
   if (document.getElementById('pat-src-prefix').value) desc.push(`Prefix ${document.getElementById('pat-src-prefix').value}`);
   if (document.getElementById('pat-in-if').value) desc.push(`Interface ${document.getElementById('pat-in-if').value}`);
+  if (document.getElementById('pat-device-name')?.value) desc.push(`Device ${document.getElementById('pat-device-name').value}`);
+  if (document.getElementById('pat-if-desc')?.value) desc.push(`Desc "${document.getElementById('pat-if-desc').value}"`);
 
   document.getElementById('rep-form-name').value = desc.length ? `Automated ${desc.join(' to ')} Report` : "Custom Traffic Pattern Report";
   document.getElementById('rep-form-desc').value = `Monitors bandwidth, top talkers, and saturation for: ${desc.join(', ')}`;
@@ -1833,6 +1974,8 @@ async function submitSaveReport() {
     dst_prefix: document.getElementById('rep-form-dst-prefix').value.trim() || null,
     in_if_name: document.getElementById('rep-form-in-if').value.trim() || null,
     dst_country: document.getElementById('rep-form-country').value.trim() || null,
+    device_name: document.getElementById('rep-form-device-name')?.value.trim() || null,
+    if_description: document.getElementById('rep-form-if-desc')?.value.trim() || null,
     time_window_minutes: parseInt(document.getElementById('rep-form-window').value || 60)
   };
 
