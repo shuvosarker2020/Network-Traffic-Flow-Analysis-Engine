@@ -31,17 +31,34 @@ FIELD_LAST_SWITCHED = 21
 FIELD_FIRST_SWITCHED = 22
 FIELD_OUT_BYTES = 23
 FIELD_OUT_PKTS = 24
+FIELD_SAMPLING_INTERVAL = 34
+FIELD_FLOW_SAMPLER_RANDOM_INTERVAL = 50
 
 class NetFlowV9TemplateStore:
     def __init__(self):
         # Key: (exporter_ip, source_id, template_id) -> list of (field_type, field_length)
         self.templates: Dict[Tuple[str, int, int], List[Tuple[int, int]]] = {}
+        self.options_templates: Dict[Tuple[str, int, int], List[Tuple[int, int]]] = {}
+        self.sampler_rates: Dict[str, int] = {}
 
     def add_template(self, exporter_ip: str, source_id: int, template_id: int, fields: List[Tuple[int, int]]):
         self.templates[(exporter_ip, source_id, template_id)] = fields
 
     def get_template(self, exporter_ip: str, source_id: int, template_id: int):
         return self.templates.get((exporter_ip, source_id, template_id))
+
+    def add_options_template(self, exporter_ip: str, source_id: int, template_id: int, fields: List[Tuple[int, int]]):
+        self.options_templates[(exporter_ip, source_id, template_id)] = fields
+
+    def get_options_template(self, exporter_ip: str, source_id: int, template_id: int):
+        return self.options_templates.get((exporter_ip, source_id, template_id))
+
+    def set_sampler_rate(self, exporter_ip: str, rate: int):
+        if rate > 1:
+            self.sampler_rates[exporter_ip] = int(rate)
+
+    def get_sampler_rate(self, exporter_ip: str) -> int:
+        return self.sampler_rates.get(exporter_ip, 1)
 
 # Global template store
 template_store = NetFlowV9TemplateStore()
@@ -96,10 +113,41 @@ def parse_netflow_v9(data: bytes, exporter_ip: str) -> Tuple[Dict[str, Any], Lis
                 template_store.add_template(exporter_ip, source_id, tmpl_id, fields)
 
         elif flowset_id == 1:
-            # Options Template FlowSet (skipped for basic flow telemetry)
-            pass
+            # Options Template FlowSet (decodes Flow Sampler / Sampling Interval)
+            fs_offset = 0
+            while fs_offset + 6 <= len(flowset_data):
+                tmpl_id, scope_len, opt_len = struct.unpack_from("!HHH", flowset_data, fs_offset)
+                fs_offset += 6
+                fields = []
+                total_bytes_def = scope_len + opt_len
+                if fs_offset + total_bytes_def > len(flowset_data):
+                    break
+                end_def = fs_offset + total_bytes_def
+                while fs_offset + 4 <= end_def:
+                    f_type, f_len = struct.unpack_from("!HH", flowset_data, fs_offset)
+                    fields.append((f_type, f_len))
+                    fs_offset += 4
+                template_store.add_options_template(exporter_ip, source_id, tmpl_id, fields)
 
         elif flowset_id >= 256:
+            # Check Options Data first
+            opt_tmpl = template_store.get_options_template(exporter_ip, source_id, flowset_id)
+            if opt_tmpl:
+                rec_len = sum(f[1] for f in opt_tmpl)
+                if rec_len > 0:
+                    fs_offset = 0
+                    while fs_offset + rec_len <= len(flowset_data):
+                        curr_f_offset = fs_offset
+                        for f_type, f_len in opt_tmpl:
+                            f_bytes = flowset_data[curr_f_offset : curr_f_offset + f_len]
+                            curr_f_offset += f_len
+                            if f_type in (FIELD_SAMPLING_INTERVAL, FIELD_FLOW_SAMPLER_RANDOM_INTERVAL):
+                                rate = int.from_bytes(f_bytes, "big")
+                                template_store.set_sampler_rate(exporter_ip, rate)
+                        fs_offset += rec_len
+                offset += flowset_len
+                continue
+
             # Data FlowSet
             tmpl = template_store.get_template(exporter_ip, source_id, flowset_id)
             if tmpl:
@@ -170,6 +218,17 @@ def parse_netflow_v9(data: bytes, exporter_ip: str) -> Tuple[Dict[str, Any], Lis
                                 parsed_rec["src_as"] = int.from_bytes(f_bytes, "big")
                             elif f_type == FIELD_DST_AS:
                                 parsed_rec["dst_as"] = int.from_bytes(f_bytes, "big")
+                            elif f_type in (FIELD_SAMPLING_INTERVAL, FIELD_FLOW_SAMPLER_RANDOM_INTERVAL):
+                                rate = int.from_bytes(f_bytes, "big")
+                                if rate > 1:
+                                    parsed_rec["sampling_rate"] = rate
+                                    template_store.set_sampler_rate(exporter_ip, rate)
+
+                        if parsed_rec["sampling_rate"] <= 1:
+                            parsed_rec["sampling_rate"] = template_store.get_sampler_rate(exporter_ip)
+                        if parsed_rec["sampling_rate"] > 1:
+                            parsed_rec["bytes"] = parsed_rec["raw_bytes"] * parsed_rec["sampling_rate"]
+                            parsed_rec["packets"] = parsed_rec["raw_packets"] * parsed_rec["sampling_rate"]
 
                         records.append(parsed_rec)
                         fs_offset += rec_len

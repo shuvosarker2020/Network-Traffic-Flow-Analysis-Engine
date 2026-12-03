@@ -27,17 +27,35 @@ IPFIX_BGP_SOURCE_AS_NUMBER = 16
 IPFIX_BGP_DESTINATION_AS_NUMBER = 17
 IPFIX_FLOW_START_MILLISECONDS = 152
 IPFIX_FLOW_END_MILLISECONDS = 153
+IPFIX_SAMPLING_INTERVAL = 34
+IPFIX_FLOW_SAMPLER_RANDOM_INTERVAL = 50
+IPFIX_SAMPLING_PACKET_INTERVAL = 305
 
 class IPFIXTemplateStore:
     def __init__(self):
         # Key: (exporter_ip, observation_domain_id, template_id) -> list of (element_id, length, enterprise_number)
         self.templates: Dict[Tuple[str, int, int], List[Tuple[int, int, int]]] = {}
+        self.options_templates: Dict[Tuple[str, int, int], List[Tuple[int, int, int]]] = {}
+        self.sampler_rates: Dict[str, int] = {}
 
     def add_template(self, exporter_ip: str, domain_id: int, template_id: int, elements: List[Tuple[int, int, int]]):
         self.templates[(exporter_ip, domain_id, template_id)] = elements
 
     def get_template(self, exporter_ip: str, domain_id: int, template_id: int):
         return self.templates.get((exporter_ip, domain_id, template_id))
+
+    def add_options_template(self, exporter_ip: str, domain_id: int, template_id: int, elements: List[Tuple[int, int, int]]):
+        self.options_templates[(exporter_ip, domain_id, template_id)] = elements
+
+    def get_options_template(self, exporter_ip: str, domain_id: int, template_id: int):
+        return self.options_templates.get((exporter_ip, domain_id, template_id))
+
+    def set_sampler_rate(self, exporter_ip: str, rate: int):
+        if rate > 1:
+            self.sampler_rates[exporter_ip] = int(rate)
+
+    def get_sampler_rate(self, exporter_ip: str) -> int:
+        return self.sampler_rates.get(exporter_ip, 1)
 
 ipfix_store = IPFIXTemplateStore()
 
@@ -96,7 +114,46 @@ def parse_ipfix(data: bytes, exporter_ip: str) -> Tuple[Dict[str, Any], List[Dic
                     elements.append((ie_id, ie_len, enterprise_num))
                 ipfix_store.add_template(exporter_ip, domain_id, tmpl_id, elements)
 
+        elif set_id == 3:
+            # IPFIX Options Template Set
+            s_offset = 0
+            while s_offset + 6 <= len(set_data):
+                tmpl_id, field_count, scope_count = struct.unpack_from("!HHH", set_data, s_offset)
+                s_offset += 6
+                elements = []
+                for _ in range(field_count):
+                    if s_offset + 4 > len(set_data):
+                        break
+                    ie_id, ie_len = struct.unpack_from("!HH", set_data, s_offset)
+                    s_offset += 4
+                    enterprise_num = 0
+                    if (ie_id & 0x8000) != 0:
+                        ie_id = ie_id & 0x7FFF
+                        if s_offset + 4 <= len(set_data):
+                            enterprise_num = struct.unpack_from("!I", set_data, s_offset)[0]
+                            s_offset += 4
+                    elements.append((ie_id, ie_len, enterprise_num))
+                ipfix_store.add_options_template(exporter_ip, domain_id, tmpl_id, elements)
+
         elif set_id >= 256:
+            # Check Options Data Set first
+            opt_tmpl = ipfix_store.get_options_template(exporter_ip, domain_id, set_id)
+            if opt_tmpl:
+                rec_len = sum(e[1] for e in opt_tmpl)
+                if rec_len > 0:
+                    s_offset = 0
+                    while s_offset + rec_len <= len(set_data):
+                        curr_off = s_offset
+                        for ie_id, ie_len, _ in opt_tmpl:
+                            chunk = set_data[curr_off : curr_off + ie_len]
+                            curr_off += ie_len
+                            if ie_id in (IPFIX_SAMPLING_INTERVAL, IPFIX_FLOW_SAMPLER_RANDOM_INTERVAL, IPFIX_SAMPLING_PACKET_INTERVAL):
+                                rate = int.from_bytes(chunk, "big")
+                                ipfix_store.set_sampler_rate(exporter_ip, rate)
+                        s_offset += rec_len
+                offset += set_length
+                continue
+
             # Data Set
             tmpl = ipfix_store.get_template(exporter_ip, domain_id, set_id)
             if tmpl:
@@ -167,6 +224,17 @@ def parse_ipfix(data: bytes, exporter_ip: str) -> Tuple[Dict[str, Any], List[Dic
                                 rec["src_as"] = int.from_bytes(chunk, "big")
                             elif ie_id == IPFIX_BGP_DESTINATION_AS_NUMBER:
                                 rec["dst_as"] = int.from_bytes(chunk, "big")
+                            elif ie_id in (IPFIX_SAMPLING_INTERVAL, IPFIX_FLOW_SAMPLER_RANDOM_INTERVAL, IPFIX_SAMPLING_PACKET_INTERVAL):
+                                rate = int.from_bytes(chunk, "big")
+                                if rate > 1:
+                                    rec["sampling_rate"] = rate
+                                    ipfix_store.set_sampler_rate(exporter_ip, rate)
+
+                        if rec["sampling_rate"] <= 1:
+                            rec["sampling_rate"] = ipfix_store.get_sampler_rate(exporter_ip)
+                        if rec["sampling_rate"] > 1:
+                            rec["bytes"] = rec["raw_bytes"] * rec["sampling_rate"]
+                            rec["packets"] = rec["raw_packets"] * rec["sampling_rate"]
 
                         records.append(rec)
                         s_offset += rec_len

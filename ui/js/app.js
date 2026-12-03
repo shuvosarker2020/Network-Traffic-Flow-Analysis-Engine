@@ -1142,7 +1142,7 @@ function renderActiveGraphView() {
 
 function switchBarSubcategory(subcat) {
   currentBarCategory = subcat;
-  ['providers', 'prefixes', 'interconnects'].forEach(c => {
+  ['providers', 'prefixes', 'interconnects', 'interfaces'].forEach(c => {
     const el = document.getElementById(`btn-bar-${c}`);
     if (el) {
       if (c === subcat) {

@@ -470,7 +470,8 @@ function renderRankedBarChart(barsData, barCategory = 'providers') {
   const titleMap = {
     providers: 'Top CDN & Autonomous System Providers (Wire-Rate Mbps)',
     prefixes: 'Top Destination IP Prefixes & Subnets (Wire-Rate Mbps)',
-    interconnects: 'Interconnect & Peering Routing Distribution (Wire-Rate Mbps)'
+    interconnects: 'Interconnect & Peering Routing Distribution (Wire-Rate Mbps)',
+    interfaces: 'Top Interfaces & Descriptions (Wire-Rate Mbps)'
   };
 
   const option = {

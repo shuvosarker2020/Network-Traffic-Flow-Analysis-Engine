@@ -263,7 +263,7 @@ class TrafficPatternEngine:
         time_clause, duration_sec, interval_sec, start_iso, end_iso = self.parse_time_bounds(criteria, default_minutes=minutes)
         where_clause = self.build_where_clause(criteria, minutes=minutes)
 
-        # 1. Overall Summary Metrics
+        # 1. Overall Summary Metrics (using actual active flow span for accurate wire-rate)
         sql_summary = f"""
         SELECT 
             COALESCE(SUM(bytes), 0) AS total_bytes,
@@ -272,8 +272,8 @@ class TrafficPatternEngine:
             COUNT(DISTINCT src_ip) AS unique_sources,
             COUNT(DISTINCT dst_ip) AS unique_destinations,
             COUNT(DISTINCT device_id) AS matched_devices,
-            ROUND(COALESCE(SUM(bytes), 0) * 8.0 / ({duration_sec} * 1000000.0), 2) AS avg_mbps,
-            ROUND(COALESCE(SUM(packets), 0) * 1.0 / {duration_sec}, 0) AS avg_pps
+            ROUND(COALESCE(SUM(bytes), 0) * 8.0 / (GREATEST(60.0, LEAST({duration_sec}.0, COALESCE(EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp))), {duration_sec}.0))) * 1000000.0), 2) AS avg_mbps,
+            ROUND(COALESCE(SUM(packets), 0) * 1.0 / GREATEST(60.0, LEAST({duration_sec}.0, COALESCE(EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp))), {duration_sec}.0))), 0) AS avg_pps
         FROM raw_flows
         WHERE {where_clause};
         """
@@ -983,9 +983,31 @@ class TrafficPatternEngine:
         time_clause, duration_sec, interval_sec, start_iso, end_iso = self.parse_time_bounds(criteria, default_minutes=minutes)
         where_clause = self.build_where_clause(criteria, minutes=minutes)
 
-        # 1. Detailed multi-stage breakdown
+        # 0. Exact un-limited totals & active span
+        sql_totals = f"""
+        SELECT
+            COUNT(*) AS total_flows,
+            COALESCE(SUM(bytes), 0) AS total_bytes,
+            COALESCE(SUM(packets), 0) AS total_packets,
+            GREATEST(60.0, LEAST({duration_sec}.0, COALESCE(EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp))), {duration_sec}.0))) AS span_sec
+        FROM raw_flows
+        WHERE {where_clause};
+        """
+        tot_rows = self.storage.query(sql_totals)
+        tot_info = tot_rows[0] if tot_rows else {}
+        actual_span = max(60.0, float(tot_info.get("span_sec") or duration_sec))
+        total_flows_exact = int(tot_info.get("total_flows") or 0)
+        total_bytes_exact = int(tot_info.get("total_bytes") or 0)
+        total_packets_exact = int(tot_info.get("total_packets") or 0)
+        total_mbps = round((total_bytes_exact * 8.0) / (actual_span * 1_000_000.0), 2)
+        total_pps = int(round(total_packets_exact / actual_span))
+
+        # 1. Detailed multi-stage breakdown including Router & Interface
         sql_flows = f"""
         SELECT 
+            device_id,
+            in_ifindex,
+            in_if_name,
             COALESCE(NULLIF(src_as_name, ''), 'AS' || src_as::VARCHAR, 'Internal Network') AS src_entity,
             COALESCE(NULLIF(site, ''), 'Core Backbone') AS site_entity,
             COALESCE(NULLIF(device_name, ''), device_id) AS device_entity,
@@ -993,19 +1015,26 @@ class TrafficPatternEngine:
             application,
             flow_direction,
             SUM(bytes) AS bytes,
-            ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
-            ROUND(SUM(packets) * 1.0 / {duration_sec}, 0) AS pps
+            ROUND(SUM(bytes) * 8.0 / ({actual_span} * 1000000.0), 2) AS mbps,
+            ROUND(SUM(packets) * 1.0 / {actual_span}, 0) AS pps
         FROM raw_flows
         WHERE {where_clause}
-        GROUP BY src_entity, site_entity, device_entity, dst_prefix, application, flow_direction
+        GROUP BY device_id, in_ifindex, in_if_name, src_entity, site_entity, device_entity, dst_prefix, application, flow_direction
         ORDER BY bytes DESC
-        LIMIT 60;
+        LIMIT 80;
         """
         rows = self.storage.query(sql_flows)
+        total_bytes = max(1, total_bytes_exact)
 
-        total_bytes = sum(r["bytes"] for r in rows) if rows else 1
-        total_mbps = round(sum(r["mbps"] for r in rows), 2)
-        total_pps = int(sum(r["pps"] for r in rows))
+        from enrichment.snmp_cache import snmp_cache
+        for r in rows:
+            dev = snmp_cache.devices.get(r.get("device_id", ""), {})
+            dev_ip = dev.get("ip", "0.0.0.0")
+            if_meta = snmp_cache.get_interface(dev_ip, int(r.get("in_ifindex") or 0))
+            if_name = if_meta.get("name") or r.get("in_if_name") or f"if-{r.get('in_ifindex', 0)}"
+            if_alias = (if_meta.get("alias") or "").strip()
+            r["device_entity"] = dev.get("hostname") or r["device_entity"]
+            r["if_label"] = f"{if_name} ({if_alias})" if (if_alias and not if_alias.startswith("Interface ")) else if_name
 
         # Node color palette
         PALETTE = [
@@ -1044,13 +1073,14 @@ class TrafficPatternEngine:
             src_e = r["src_entity"]
             site_e = r["site_entity"]
             dev_e = r["device_entity"]
+            if_e = r["if_label"]
             pfx_e = r["dst_prefix"]
             app_e = r["application"]
             mbps_v = max(0.01, float(r["mbps"]))
 
             k1 = get_node(src_e, "Source ASN / Entity", 0)
-            k2 = get_node(site_e, "Ingress PoP / Site", 1)
-            k3 = get_node(dev_e, "Router / Switch", 2)
+            k2 = get_node(dev_e, "Router / Switch", 1)
+            k3 = get_node(if_e, "Interface (ifAlias)", 2)
             k4 = get_node(pfx_e, "Destination Prefix", 3)
             k5 = get_node(app_e, "Application / Service", 4)
 
@@ -1065,7 +1095,7 @@ class TrafficPatternEngine:
                 "rank": idx,
                 "src_entity": src_e,
                 "interconnect": r.get("flow_direction", "WAN"),
-                "ingress_site": site_e,
+                "ingress_site": if_e,
                 "egress_site": dev_e,
                 "dst_prefix": pfx_e,
                 "application": app_e,
@@ -1075,12 +1105,12 @@ class TrafficPatternEngine:
                 "share_pct": share
             })
 
-            # Treemap / Sunburst grouping
+            # Treemap / Sunburst grouping (Source -> Interface)
             if src_e not in treemap_grouped:
                 treemap_grouped[src_e] = {}
-            if site_e not in treemap_grouped[src_e]:
-                treemap_grouped[src_e][site_e] = 0.0
-            treemap_grouped[src_e][site_e] += mbps_v
+            if if_e not in treemap_grouped[src_e]:
+                treemap_grouped[src_e][if_e] = 0.0
+            treemap_grouped[src_e][if_e] += mbps_v
 
         # Round link values
         sankey_links = []
@@ -1116,6 +1146,12 @@ class TrafficPatternEngine:
             top_sites[r["site_entity"]] = top_sites.get(r["site_entity"], 0.0) + r["mbps"]
         sorted_sites = sorted(top_sites.items(), key=lambda x: x[1], reverse=True)[:6]
 
+        # Top 10 interfaces
+        top_ifaces = {}
+        for r in rows:
+            top_ifaces[r["if_label"]] = top_ifaces.get(r["if_label"], 0.0) + r["mbps"]
+        sorted_ifaces = sorted(top_ifaces.items(), key=lambda x: x[1], reverse=True)[:10]
+
         # Timeseries from DuckDB
         interval_sec = 60 if minutes <= 120 else 300
         sql_timeseries = f"""
@@ -1141,12 +1177,12 @@ class TrafficPatternEngine:
         return {
             "view_name": "Filtered Dynamic Traffic Pattern Flow",
             "preset_id": "DYNAMIC",
-            "stages": ["Source ASN / Entity", "Ingress PoP / Site", "Router / Switch", "Destination Prefix", "Application"],
+            "stages": ["Source ASN / Entity", "Router / Switch", "Interface (ifAlias)", "Destination Prefix", "Application"],
             "summary": {
                 "total_mbps": total_mbps,
-                "total_gb": round(total_bytes / (1024.0 * 1024.0 * 1024.0), 2),
+                "total_gb": round(total_bytes_exact / (1024.0 * 1024.0 * 1024.0), 2),
                 "total_pps": total_pps,
-                "total_flows": len(rows),
+                "total_flows": total_flows_exact,
                 "top_talker": sorted_srcs[0][0] if sorted_srcs else "N/A"
             },
             "sankey": {
@@ -1168,6 +1204,11 @@ class TrafficPatternEngine:
                     "labels": [si[0] for si in sorted_sites],
                     "values": [round(si[1], 2) for si in sorted_sites],
                     "colors": [PALETTE[(i + 8) % len(PALETTE)] for i in range(len(sorted_sites))]
+                },
+                "interfaces": {
+                    "labels": [inf[0] for inf in sorted_ifaces],
+                    "values": [round(inf[1], 2) for inf in sorted_ifaces],
+                    "colors": [PALETTE[(i + 2) % len(PALETTE)] for i in range(len(sorted_ifaces))]
                 }
             },
             "table": table_rows,

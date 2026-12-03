@@ -3,6 +3,17 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.4.1] - 2026-12-03
+
+### Fixed
+- **NetFlow v9 & IPFIX Sampling Rate Decoding**: Implemented Options Template (`flowset_id=1` in `collector/netflow_v9.py`, `set_id=3` in `collector/ipfix.py`) decoding for Flow Sampler / Sampling Interval (`IE 34`, `50`, `305`), automatically scaling `bytes` and `packets` to true wire-rate.
+- **Traffic Pattern Studio Wire-Rate & Flow Count Accuracy**:
+  - Updated `analyze_pattern()` and `_build_dynamic_multiview()` in `analytics/pattern_engine.py` to compute rates over the actual active flow span (`GREATEST(60, span_sec)`) instead of diluting short windows over the full 60-minute filter, and to return exact un-limited `COUNT(*)` flow totals instead of `LIMIT 60` row counts.
+
+### Added
+- **Interface & Description Stage Across All Pattern Studio Graphs**:
+  - Added `Interface (ifAlias)` as Stage 3 in the Sankey Flow diagram (`Source ASN / Entity` -> `Router / Switch` -> `Interface (ifAlias)` -> `Destination Prefix` -> `Application`), plus `Interfaces & Descriptions` subcategory in Ranked Bars, Data Table, Treemap, and Sunburst.
+
 ## [2.4.0] - 2026-12-03
 
 ### Added
