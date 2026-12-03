@@ -3,6 +3,15 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.2.0] - 2026-12-03
+
+### Added
+- **In-UI Historical & Sample Data Purge**: Added `POST /api/v1/system/clear-data` endpoint and **Clear Data / Clear Historical Data** modal in the Web UI (`ui/index.html`, `ui/js/app.js`, `api/main.py`) allowing operators to purge historical flows, alerts, report run logs, sample devices/interfaces, and saved reports live without restarting.
+- **Clean Empty-State Sankey Rendering**: Added empty-state graphic in `ui/js/charts.js` when zero flow records exist and removed legacy Saved View fallback text.
+
+### Fixed
+- Fixed `resetPatternFilters()` stale preset selector reference and updated default comparison target date to current UTC date (`ui/js/app.js`).
+
 ## [2.1.1] - 2026-12-03
 
 ### Changed

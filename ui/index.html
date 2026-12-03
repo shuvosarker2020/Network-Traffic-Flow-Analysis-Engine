@@ -92,6 +92,10 @@
         <span>Alerts</span>
         <span id="badge-notification-count" class="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-cyan-500/20 text-cyan-400 border border-cyan-500/30">0</span>
       </button>
+      <button onclick="openClearDataModal()" class="px-3 py-1.5 rounded-lg bg-rose-950/50 hover:bg-rose-900/70 text-rose-300 border border-rose-700/40 text-xs font-semibold flex items-center space-x-1.5 transition" title="Clear Historical & Sample Data">
+        <i class="fa-solid fa-trash-can text-rose-400"></i>
+        <span>Clear Data</span>
+      </button>
       <button onclick="refreshCurrentTab()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-semibold flex items-center space-x-1.5 transition">
         <i class="fa-solid fa-rotate text-cyan-400"></i>
         <span>Refresh</span>
@@ -435,6 +439,10 @@
               <button onclick="openCreateReportModalWithCurrentFilters()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center space-x-1.5 shadow-lg shadow-emerald-600/20 transition">
                 <i class="fa-solid fa-file-circle-plus"></i>
                 <span>Save as Automated Report</span>
+              </button>
+              <button onclick="openClearDataModal()" class="px-3 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 border border-rose-700/50 text-xs font-semibold flex items-center space-x-1.5 transition">
+                <i class="fa-solid fa-trash-can"></i>
+                <span>Clear Historical Data</span>
               </button>
               <button onclick="resetPatternFilters()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-semibold">
                 Reset
@@ -2109,6 +2117,43 @@ interface 100GE1/0/1
         <button id="btn-deploy-shift-modal" onclick="executeCurrentShift()" class="px-5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs flex items-center space-x-1.5 shadow-lg shadow-amber-600/30 transition">
           <i class="fa-solid fa-bolt"></i>
           <span>Deploy BGP Policy to Routers</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= CLEAR HISTORICAL DATA MODAL ================= -->
+  <div id="clear-data-modal" class="fixed inset-0 z-50 hidden bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass-card border border-rose-500/40 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div class="flex items-center space-x-2 text-rose-400 font-bold text-sm">
+          <i class="fa-solid fa-triangle-exclamation"></i>
+          <span>Clear Historical & Sample Data</span>
+        </div>
+        <button onclick="closeClearDataModal()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <p class="text-xs text-slate-300 leading-relaxed">
+        Select the telemetry and historical records you want to permanently purge from this AegisFlow server:
+      </p>
+      <div class="space-y-2.5 text-xs text-slate-200 bg-slate-900/70 p-3.5 rounded-xl border border-slate-800">
+        <label class="flex items-center space-x-2.5 cursor-pointer">
+          <input type="checkbox" id="chk-clear-flows" checked class="rounded border-slate-700 bg-slate-800 text-rose-500 focus:ring-rose-500">
+          <span><strong>All Historical Flow Telemetry</strong> (raw flows, rollups, alerts &amp; report logs)</span>
+        </label>
+        <label class="flex items-center space-x-2.5 cursor-pointer">
+          <input type="checkbox" id="chk-clear-devices" class="rounded border-slate-700 bg-slate-800 text-rose-500 focus:ring-rose-500">
+          <span><strong>Sample / Auto-Discovered Devices &amp; Interfaces</strong></span>
+        </label>
+        <label class="flex items-center space-x-2.5 cursor-pointer">
+          <input type="checkbox" id="chk-clear-reports" class="rounded border-slate-700 bg-slate-800 text-rose-500 focus:ring-rose-500">
+          <span><strong>Saved Scheduled Report Definitions</strong></span>
+        </label>
+      </div>
+      <div class="flex items-center justify-end space-x-2 pt-2">
+        <button onclick="closeClearDataModal()" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold">Cancel</button>
+        <button onclick="executeClearHistoricalData()" class="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center space-x-1.5 shadow-lg shadow-rose-600/30">
+          <i class="fa-solid fa-trash-can"></i>
+          <span>Purge Selected Data</span>
         </button>
       </div>
     </div>

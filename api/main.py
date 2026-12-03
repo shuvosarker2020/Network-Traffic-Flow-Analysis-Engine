@@ -180,6 +180,77 @@ app.add_middleware(
 def get_system_health():
     return {"status": "HEALTHY", "service": "AegisFlow", "timestamp": int(time.time())}
 
+@app.post("/api/v1/system/clear-data")
+async def clear_historical_data(request: Request):
+    """Purges historical flow telemetry, alerts, and optionally sample devices/reports."""
+    import json, glob, shutil
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+
+    clear_flows = bool(body.get("clear_flows", True))
+    clear_devices = bool(body.get("clear_devices", False))
+    clear_reports = bool(body.get("clear_reports", False))
+
+    cleared = {"flows": False, "devices": False, "reports": False}
+
+    if clear_flows:
+        if attack_controller.is_active:
+            attack_controller.stop()
+        try:
+            if getattr(storage, "con", None) is not None:
+                storage.con.execute("DELETE FROM raw_flows;")
+                storage.con.execute("DELETE FROM flows_5m_rollup;")
+                storage.con.execute("DELETE FROM alerts;")
+            elif getattr(storage, "client", None) is not None:
+                storage.client.command("TRUNCATE TABLE IF EXISTS raw_flows")
+                storage.client.command("TRUNCATE TABLE IF EXISTS flows_5m_rollup")
+        except Exception as e:
+            logger.error(f"Error clearing storage tables: {e}")
+
+        for fpath in ("data/report_runs.json",):
+            if os.path.exists(fpath):
+                try:
+                    os.remove(fpath)
+                except Exception:
+                    pass
+        for dpath in ("data/spooled_emails", "reports/spool", "reports/generated"):
+            if os.path.isdir(dpath):
+                for item in glob.glob(os.path.join(dpath, "*")):
+                    try:
+                        if os.path.isfile(item):
+                            os.remove(item)
+                        elif os.path.isdir(item):
+                            shutil.rmtree(item)
+                    except Exception:
+                        pass
+        cleared["flows"] = True
+
+    if clear_devices:
+        snmp_cache.devices.clear()
+        snmp_cache.device_by_ip.clear()
+        snmp_cache.interfaces.clear()
+        for cfg_file in ("config/devices.json", "config/interfaces.json"):
+            try:
+                with open(cfg_file, "w", encoding="utf-8") as f:
+                    json.dump({}, f, indent=2)
+            except Exception:
+                pass
+        cleared["devices"] = True
+
+    if clear_reports:
+        report_manager.reports.clear()
+        try:
+            with open("data/reports.json", "w", encoding="utf-8") as f:
+                json.dump({}, f, indent=2)
+        except Exception:
+            pass
+        cleared["reports"] = True
+
+    logger.info(f"Historical data purge executed: {cleared}")
+    return {"status": "SUCCESS", "cleared": cleared, "timestamp": int(time.time())}
+
 @app.get("/api/v1/overview")
 def get_overview(minutes: int = Query(60, ge=1, le=1440)):
     return top_talkers.get_overview_kpis(minutes=minutes)

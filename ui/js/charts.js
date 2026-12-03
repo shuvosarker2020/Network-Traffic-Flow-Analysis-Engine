@@ -362,10 +362,36 @@ function renderSankeyChart(nodes, links, viewName) {
   if (!el) return;
   if (!chartSankey) chartSankey = echarts.init(el);
 
+  if (!nodes || nodes.length === 0) {
+    chartSankey.setOption({
+      ...darkTheme,
+      title: {
+        text: viewName || 'Dynamic Flow Graph (Sankey)',
+        left: 15,
+        top: 10,
+        textStyle: { color: '#f8fafc', fontSize: 13, fontWeight: 600 }
+      },
+      graphic: [{
+        type: 'text',
+        left: 'center',
+        top: 'middle',
+        style: {
+          text: 'No flow telemetry available — waiting for NetFlow / IPFIX / sFlow packets',
+          fill: '#64748b',
+          fontSize: 13,
+          fontFamily: 'sans-serif'
+        }
+      }],
+      series: []
+    }, true);
+    chartSankey.resize();
+    return;
+  }
+
   const option = {
     ...darkTheme,
     title: {
-      text: viewName || 'CDN Traffic Network Entry and Exit ★ Saved View',
+      text: viewName || 'Dynamic Flow Graph (Sankey)',
       left: 15,
       top: 10,
       textStyle: { color: '#f8fafc', fontSize: 13, fontWeight: 600 }

@@ -817,7 +817,7 @@ async function loadPatternStudio() {
       // Default target day for Day-to-Day comparison
       const targetDayInput = document.getElementById('cmp-target-date');
       if (targetDayInput && !targetDayInput.value) {
-        targetDayInput.value = '2026-10-30';
+        targetDayInput.value = new Date().toISOString().slice(0, 10);
       }
 
       patternOptionsLoaded = true;
@@ -1200,10 +1200,8 @@ function resetPatternFilterFields() {
 function resetPatternFilters() {
   resetPatternFilterFields();
   currentPatternPreset = 'DYNAMIC';
-  const sel = document.getElementById('select-pattern-preset');
-  if (sel) sel.value = 'DYNAMIC';
   const badge = document.getElementById('active-view-badge');
-  if (badge) badge.innerText = "Dynamic Multi-Condition Filter Flow";
+  if (badge) badge.innerHTML = '<i class="fa-solid fa-diagram-project text-cyan-400"></i><span>Dynamic Multi-Condition Flow Visualization</span>';
   executePatternQuery();
 }
 
@@ -2467,5 +2465,58 @@ async function deleteUpstream(id) {
     loadUpstreamData();
   } catch (e) {
     showToast('Failed to delete upstream', 'error');
+  }
+}
+
+// ================= CLEAR HISTORICAL & SAMPLE DATA =================
+
+function openClearDataModal() {
+  const modal = document.getElementById('clear-data-modal');
+  if (modal) modal.classList.remove('hidden');
+}
+
+function closeClearDataModal() {
+  const modal = document.getElementById('clear-data-modal');
+  if (modal) modal.classList.add('hidden');
+}
+
+async function executeClearHistoricalData() {
+  const clearFlows = document.getElementById('chk-clear-flows')?.checked ?? true;
+  const clearDevices = document.getElementById('chk-clear-devices')?.checked ?? false;
+  const clearReports = document.getElementById('chk-clear-reports')?.checked ?? false;
+
+  if (!clearFlows && !clearDevices && !clearReports) {
+    showToast('Select at least one data category to purge', 'warning');
+    return;
+  }
+
+  try {
+    const res = await fetch('/api/v1/system/clear-data', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clear_flows: clearFlows,
+        clear_devices: clearDevices,
+        clear_reports: clearReports
+      })
+    });
+    const result = await res.json();
+    if (result.status === 'SUCCESS') {
+      closeClearDataModal();
+      patternOptionsLoaded = false;
+      activePatternMultiviewData = null;
+      showToast('All selected historical/sample data purged successfully', 'success');
+      if (typeof refreshCurrentTab === 'function') {
+        refreshCurrentTab();
+      }
+      if (document.getElementById('tab-pattern') && !document.getElementById('tab-pattern').classList.contains('hidden')) {
+        loadPatternStudio();
+      }
+    } else {
+      showToast('Failed to purge historical data', 'error');
+    }
+  } catch (e) {
+    console.error('Clear data error:', e);
+    showToast('Error purging historical data', 'error');
   }
 }
