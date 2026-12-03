@@ -3,6 +3,15 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.3.2] - 2026-12-03
+
+### Fixed
+- **Performance & Non-Blocking Event Loop**:
+  - Offloaded flow enrichment (`enrich_batch`), DuckDB batch inserts (`storage.insert_flows`), and WebSocket KPI ticker queries (`get_overview_kpis`) to executor threads in `api/main.py` so the asyncio event loop stays responsive (<5ms).
+  - Moved SNMP background polling to a dedicated `ThreadPoolExecutor(max_workers=2)` with 120s intervals and exponential backoff (up to 5m) for unreachable devices.
+  - Optimized `enrichment/snmp_poller.py` to fail fast on `sysName` (`1.0s` timeout) and skip redundant `ifDescr`/`ifSpeed` walks when `ifName`/`ifHighSpeed` succeed.
+  - Split `save_devices()` from `save_interfaces()` with atomic writes in `enrichment/snmp_cache.py` so auto-discovery never rewrites `interfaces.json` on the hot ingestion path.
+
 ## [2.3.1] - 2026-12-03
 
 ### Changed

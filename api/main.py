@@ -8,6 +8,7 @@ import os
 import time
 import yaml
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -86,12 +87,12 @@ async def ingestion_worker():
             except asyncio.TimeoutError:
                 pass
 
-            now = asyncio.get_event_loop().time()
+            now = loop.time() if (loop := asyncio.get_running_loop()) else 0
             if len(batch) >= batch_size or (now - last_flush >= flush_interval and batch):
-                enriched = enrich_batch(batch)
-                storage.insert_flows(enriched)
+                to_process = list(batch)
                 batch.clear()
                 last_flush = now
+                await loop.run_in_executor(None, lambda b=to_process: storage.insert_flows(enrich_batch(b)))
         except asyncio.CancelledError:
             break
         except Exception as e:
@@ -103,13 +104,15 @@ async def live_traffic_ticker():
     while True:
         try:
             await asyncio.sleep(3.0)
+            loop = asyncio.get_running_loop()
             if sim_enabled:
-                live_batch = generate_random_flow_records(count=80)
-                storage.insert_flows(live_batch)
+                live_batch = await loop.run_in_executor(None, generate_random_flow_records, 80)
+                await loop.run_in_executor(None, storage.insert_flows, live_batch)
             
-            # Broadcast live KPI tick from actual storage
-            kpi = top_talkers.get_overview_kpis(minutes=15)
-            await broadcast_ws({"type": "KPI_TICK", "data": kpi})
+            # Broadcast live KPI tick only when WebSocket clients are connected
+            if connected_websockets:
+                kpi = await loop.run_in_executor(None, top_talkers.get_overview_kpis, 15)
+                await broadcast_ws({"type": "KPI_TICK", "data": kpi})
         except asyncio.CancelledError:
             break
         except Exception as e:
@@ -131,21 +134,26 @@ async def attack_campaign_worker():
         except Exception as e:
             logger.error(f"Error in attack campaign worker: {e}")
 
+_snmp_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="snmp")
+
 async def snmp_polling_worker():
-    """Periodically polls SNMPv2c interface stats & descriptions for SNMP-enabled devices."""
-    await asyncio.sleep(10)
+    """Periodically polls SNMPv2c interface stats & descriptions in a dedicated executor."""
+    await asyncio.sleep(15)
     while True:
         try:
             loop = asyncio.get_running_loop()
+            now_ts = int(time.time())
             for dev_id, dev in list(snmp_cache.devices.items()):
                 if dev.get("snmp_enabled") and dev.get("snmp_community"):
-                    await loop.run_in_executor(None, snmp_cache.poll_device_and_update, dev_id, 2.0)
-            await asyncio.sleep(60)
+                    if now_ts < int(dev.get("next_poll_after") or 0):
+                        continue
+                    await loop.run_in_executor(_snmp_executor, snmp_cache.poll_device_and_update, dev_id, 1.0)
+            await asyncio.sleep(120)
         except asyncio.CancelledError:
             break
         except Exception as e:
             logger.debug(f"SNMP polling loop error: {e}")
-            await asyncio.sleep(60)
+            await asyncio.sleep(120)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):

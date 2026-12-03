@@ -5,6 +5,8 @@ Resolves router IP and ifIndex to device hostname, vendor, site, interface name,
 
 import json
 import os
+import time
+import threading
 import logging
 import yaml
 from typing import Dict, Any, Optional
@@ -17,6 +19,7 @@ class SNMPTelemetryCache:
     def __init__(self, devices_file: str = "config/devices.json", interfaces_file: str = "config/interfaces.json"):
         self.devices_file = devices_file
         self.interfaces_file = interfaces_file
+        self._lock = threading.Lock()
         self.devices: Dict[str, Dict[str, Any]] = {}
         self.device_by_ip: Dict[str, Dict[str, Any]] = {}
         self.interfaces: Dict[str, Dict[str, Any]] = {}
@@ -35,15 +38,32 @@ class SNMPTelemetryCache:
             except Exception:
                 pass
 
-    def save_metadata(self):
+    def _atomic_write_json(self, path: str, data: Any):
+        os.makedirs(os.path.dirname(path) or "config", exist_ok=True)
+        tmp_path = f"{path}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp_path, path)
+
+    def save_devices(self):
         try:
-            os.makedirs(os.path.dirname(self.devices_file) or "config", exist_ok=True)
-            with open(self.devices_file, "w", encoding="utf-8") as f:
-                json.dump(self.devices, f, indent=2)
-            with open(self.interfaces_file, "w", encoding="utf-8") as f:
-                json.dump(self.interfaces, f, indent=2)
+            with self._lock:
+                snapshot = dict(self.devices)
+            self._atomic_write_json(self.devices_file, snapshot)
         except Exception as e:
-            logger.error(f"Failed to save SNMP metadata: {e}")
+            logger.error(f"Failed to save devices metadata: {e}")
+
+    def save_interfaces(self):
+        try:
+            with self._lock:
+                snapshot = dict(self.interfaces)
+            self._atomic_write_json(self.interfaces_file, snapshot)
+        except Exception as e:
+            logger.error(f"Failed to save interfaces metadata: {e}")
+
+    def save_metadata(self):
+        self.save_devices()
+        self.save_interfaces()
 
     def load_metadata(self, devices_file: str, interfaces_file: str):
         if os.path.exists(devices_file):
@@ -93,7 +113,7 @@ class SNMPTelemetryCache:
             }
             self.devices[dev_id] = new_dev
             self.device_by_ip[exporter_ip] = new_dev
-            self.save_metadata()
+            self.save_devices()
             logger.info(f"Auto-discovered and registered new flow exporter router: {exporter_ip} ({dev_id})")
             return new_dev
         return dev
@@ -121,6 +141,8 @@ class SNMPTelemetryCache:
         else:
             dev["snmp_enabled"] = bool(comm)
         dev["snmp_status"] = "PENDING_POLL" if dev["snmp_enabled"] else "NOT_CONFIGURED"
+        dev["consecutive_failures"] = 0
+        dev["next_poll_after"] = 0
         if hostname:
             dev["hostname"] = hostname.strip()
         if vendor:
@@ -128,10 +150,10 @@ class SNMPTelemetryCache:
         if site:
             dev["site"] = site.strip()
         self.device_by_ip[dev["ip"]] = dev
-        self.save_metadata()
+        self.save_devices()
         return dev
 
-    def poll_device_and_update(self, device_id: str, timeout: float = 2.5) -> Dict[str, Any]:
+    def poll_device_and_update(self, device_id: str, timeout: float = 1.0) -> Dict[str, Any]:
         dev = self.devices.get(device_id)
         if not dev:
             return {"status": "ERROR", "message": f"Device {device_id} not found"}
@@ -146,12 +168,17 @@ class SNMPTelemetryCache:
             if res.get("sys_name"):
                 dev["hostname"] = res["sys_name"]
             dev["last_snmp_poll"] = res["polled_at"]
+            dev["consecutive_failures"] = 0
+            dev["next_poll_after"] = 0
             dev["snmp_status"] = "OK" if res["interface_count"] > 0 else "NO_INTERFACES"
-            for key, if_info in res["interfaces"].items():
-                if_info["device_id"] = device_id
-                if_info["site"] = dev.get("site", "Default Site")
-                self.interfaces[key] = if_info
-            self.save_metadata()
+            if res["interfaces"]:
+                with self._lock:
+                    for key, if_info in res["interfaces"].items():
+                        if_info["device_id"] = device_id
+                        if_info["site"] = dev.get("site", "Default Site")
+                        self.interfaces[key] = if_info
+                self.save_interfaces()
+            self.save_devices()
             return {
                 "status": "SUCCESS",
                 "device_id": device_id,
@@ -160,8 +187,13 @@ class SNMPTelemetryCache:
                 "polled_at": res["polled_at"],
             }
         except Exception as e:
+            fails = int(dev.get("consecutive_failures") or 0) + 1
+            dev["consecutive_failures"] = fails
+            # Exponential backoff up to 5 minutes for unreachable devices
+            backoff_sec = min(300, 60 * fails)
+            dev["next_poll_after"] = int(time.time()) + backoff_sec
             dev["snmp_status"] = f"ERROR: {str(e)[:60]}"
-            self.save_metadata()
+            self.save_devices()
             logger.warning(f"SNMP poll failed for {ip} ({device_id}): {e}")
             return {"status": "ERROR", "device_id": device_id, "message": str(e)}
 

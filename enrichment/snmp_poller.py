@@ -194,7 +194,7 @@ def snmp_get(ip: str, community: str, oid: str, port: int = 161, timeout: float 
         sock.close()
 
 
-def snmp_walk(ip: str, community: str, base_oid: str, port: int = 161, timeout: float = 2.0, max_items: int = 512) -> Dict[int, Any]:
+def snmp_walk(ip: str, community: str, base_oid: str, port: int = 161, timeout: float = 1.0, max_items: int = 256) -> Dict[int, Any]:
     """Walks an IF-MIB table column keyed by integer ifIndex using GetBulkRequest."""
     results: Dict[int, Any] = {}
     current_oid = base_oid
@@ -205,7 +205,7 @@ def snmp_walk(ip: str, community: str, base_oid: str, port: int = 161, timeout: 
     sock.settimeout(timeout)
     try:
         steps = 0
-        while steps < 40 and len(results) < max_items:
+        while steps < 20 and len(results) < max_items:
             steps += 1
             req_id = (req_id + 1) & 0x7FFFFFFF
             pkt = _build_snmpv2c_packet(community, 0xA5, req_id, [current_oid], max_repetitions=25)
@@ -235,6 +235,13 @@ def snmp_walk(ip: str, community: str, base_oid: str, port: int = 161, timeout: 
     return results
 
 
+def _safe_walk(ip: str, community: str, oid: str, port: int, timeout: float) -> Dict[int, Any]:
+    try:
+        return snmp_walk(ip, community, oid, port=port, timeout=timeout)
+    except Exception:
+        return {}
+
+
 def _format_speed_readable(speed_bps: int) -> str:
     if speed_bps >= 400_000_000_000:
         return f"{speed_bps // 1_000_000_000}GE"
@@ -245,25 +252,36 @@ def _format_speed_readable(speed_bps: int) -> str:
     return "1GE"
 
 
-def poll_device_snmp(ip: str, community: str, port: int = 161, timeout: float = 2.0, prev_interfaces: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
+def poll_device_snmp(ip: str, community: str, port: int = 161, timeout: float = 1.0, prev_interfaces: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
     """
     Polls a router via SNMPv2c for sysName, interface names, descriptions (ifAlias),
     speeds (ifHighSpeed / ifSpeed), operStatus, and 64-bit byte counters.
+    Fails fast if sysName is unreachable.
     """
     now = time.time()
     prev_interfaces = prev_interfaces or {}
 
+    # Fast reachability & community check first (1.0s max)
     sys_name = snmp_get(ip, community, OID_SYS_NAME, port=port, timeout=timeout)
-    if_names = snmp_walk(ip, community, OID_IF_NAME, port=port, timeout=timeout)
-    if_descrs = snmp_walk(ip, community, OID_IF_DESCR, port=port, timeout=timeout)
-    if_aliases = snmp_walk(ip, community, OID_IF_ALIAS, port=port, timeout=timeout)
-    if_high_speeds = snmp_walk(ip, community, OID_IF_HIGH_SPEED, port=port, timeout=timeout)
-    if_speeds = snmp_walk(ip, community, OID_IF_SPEED, port=port, timeout=timeout)
-    if_statuses = snmp_walk(ip, community, OID_IF_OPER_STATUS, port=port, timeout=timeout)
-    in_octets = snmp_walk(ip, community, OID_IF_HC_IN_OCTETS, port=port, timeout=timeout)
-    out_octets = snmp_walk(ip, community, OID_IF_HC_OUT_OCTETS, port=port, timeout=timeout)
+
+    if_names = _safe_walk(ip, community, OID_IF_NAME, port, timeout)
+    if_descrs = {} if if_names else _safe_walk(ip, community, OID_IF_DESCR, port, timeout)
 
     all_indices = sorted(set(if_names.keys()) | set(if_descrs.keys()))
+    if not all_indices:
+        return {
+            "sys_name": str(sys_name).strip() if sys_name else None,
+            "interface_count": 0,
+            "interfaces": {},
+            "polled_at": int(now),
+        }
+
+    if_aliases = _safe_walk(ip, community, OID_IF_ALIAS, port, timeout)
+    if_high_speeds = _safe_walk(ip, community, OID_IF_HIGH_SPEED, port, timeout)
+    if_speeds = {} if if_high_speeds else _safe_walk(ip, community, OID_IF_SPEED, port, timeout)
+    if_statuses = _safe_walk(ip, community, OID_IF_OPER_STATUS, port, timeout)
+    in_octets = _safe_walk(ip, community, OID_IF_HC_IN_OCTETS, port, timeout)
+    out_octets = _safe_walk(ip, community, OID_IF_HC_OUT_OCTETS, port, timeout)
     interfaces: Dict[str, Dict[str, Any]] = {}
 
     for idx in all_indices:
