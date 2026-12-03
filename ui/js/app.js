@@ -245,13 +245,41 @@ async function loadPeering() {
   }
 }
 
+let currentIfStatusFilter = '';
+let activeIfHistoryCtx = null;
+let chartInterfaceHistory = null;
+
+function formatRateMbps(mbps) {
+  const v = Number(mbps || 0);
+  if (v >= 1000) {
+    return `${v.toLocaleString()} Mbps<div class="text-[10px] text-slate-400">${(v / 1000).toFixed(2)} Gbps</div>`;
+  }
+  return `${v.toLocaleString()} Mbps`;
+}
+
+function filterInterfacesByStatus(status) {
+  currentIfStatusFilter = (currentIfStatusFilter === status && status !== '') ? '' : status;
+  ['', 'SATURATED', 'WARNING', 'HEALTHY'].forEach(st => {
+    const id = st === '' ? 'btn-if-status-all' : `btn-if-status-${st}`;
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    if (st === currentIfStatusFilter) {
+      btn.classList.add('ring-2', 'ring-cyan-400');
+    } else {
+      btn.classList.remove('ring-2', 'ring-cyan-400');
+    }
+  });
+  loadInterfaces();
+}
+
 async function loadInterfaces() {
   try {
     const devFilter = document.getElementById('if-filter-hostname')?.value.trim() || '';
     const descFilter = document.getElementById('if-filter-desc')?.value.trim() || '';
-    const params = new URLSearchParams({ limit: '50', minutes: '15' });
+    const params = new URLSearchParams({ limit: '100', minutes: '15' });
     if (devFilter) params.set('device_name', devFilter);
     if (descFilter) params.set('if_description', descFilter);
+    if (currentIfStatusFilter) params.set('status', currentIfStatusFilter);
 
     const [utilRes, siteRes] = await Promise.all([
       fetch(`/api/v1/interfaces/utilization?${params.toString()}`),
@@ -265,7 +293,7 @@ async function loadInterfaces() {
 
     const tbody = document.getElementById('table-interface-util');
     if (!utils || !utils.length) {
-      tbody.innerHTML = '<tr><td colspan="9" class="py-6 text-center text-slate-500">No interface utilization telemetry matching filter.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="10" class="py-6 text-center text-slate-500">No interface utilization telemetry matching filter.</td></tr>';
       return;
     }
     tbody.innerHTML = utils.map(u => {
@@ -274,20 +302,27 @@ async function loadInterfaces() {
       const isWarning = u.status === 'WARNING';
       const barColor = isSaturated ? 'bg-red-500' : (isWarning ? 'bg-amber-500' : 'bg-cyan-500');
       const badgeClass = isSaturated ? 'bg-red-500/20 text-red-400 border-red-500/30' : (isWarning ? 'bg-amber-500/20 text-amber-400 border-amber-500/30' : 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30');
-      const snmpInfo = (u.snmp_in_mbps || u.snmp_out_mbps)
-        ? `<div class="text-[10px] text-slate-400">SNMP In: ${u.snmp_in_mbps} / Out: ${u.snmp_out_mbps} Mbps</div>`
-        : '';
+      const safeIf = (u.if_name || '').replace(/'/g, "\\'");
+      const safeAlias = (u.if_alias || '').replace(/'/g, "\\'");
+      const safeDev = (u.device_name || '').replace(/'/g, "\\'");
+      const inVal = u.in_mbps !== undefined ? u.in_mbps : (u.current_in_mbps || 0);
+      const outVal = u.out_mbps !== undefined ? u.out_mbps : (u.snmp_out_mbps || 0);
 
       return `
         <tr class="hover:bg-slate-800/40">
-          <td class="py-2.5 font-semibold text-slate-200">${u.device_name}</td>
-          <td class="py-2.5"><span class="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] text-slate-300">${u.vendor}</span></td>
-          <td class="py-2.5 text-slate-400">${u.site}</td>
-          <td class="py-2.5 text-cyan-400">${u.if_name}</td>
-          <td class="py-2.5 text-slate-300 text-[11px] truncate max-w-xs" title="${u.if_alias || ''}">${u.if_alias || '-'}</td>
-          <td class="py-2.5 font-bold text-slate-300">${u.speed_readable}</td>
-          <td class="py-2.5 text-right font-semibold">${u.current_in_mbps} Mbps${snmpInfo}</td>
-          <td class="py-2.5">
+          <td class="py-2.5 pr-3 font-semibold">
+            <button onclick="openDeviceDetailsModal('${u.device_id}')" class="text-slate-200 hover:text-cyan-400 underline decoration-slate-600 hover:decoration-cyan-400 text-left">${u.device_name}</button>
+          </td>
+          <td class="py-2.5 pr-3"><span class="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] text-slate-300">${u.vendor}</span></td>
+          <td class="py-2.5 pr-3 text-slate-400">${u.site}</td>
+          <td class="py-2.5 pr-3">
+            <button onclick="openInterfaceHistoryModal('${u.device_id}', ${u.if_index}, '${safeIf}', '${safeAlias}', '${safeDev}', '${u.speed_readable}')" class="text-cyan-400 hover:text-cyan-300 underline decoration-cyan-500/40 font-semibold text-left" title="Click to view traffic utilization history">${u.if_name}</button>
+          </td>
+          <td class="py-2.5 pr-3 text-slate-300 text-[11px] truncate max-w-xs" title="${u.if_alias || ''}">${u.if_alias || '-'}</td>
+          <td class="py-2.5 pr-3 font-bold text-slate-300">${u.speed_readable}</td>
+          <td class="py-2.5 pr-4 text-right font-semibold text-cyan-300">${formatRateMbps(inVal)}</td>
+          <td class="py-2.5 pr-4 text-right font-semibold text-emerald-300">${formatRateMbps(outVal)}</td>
+          <td class="py-2.5 pr-3">
             <div class="flex items-center space-x-2">
               <div class="flex-1 bg-slate-800 rounded-full h-2 overflow-hidden">
                 <div class="${barColor} h-2 rounded-full transition-all" style="width: ${Math.min(100, pct)}%"></div>
@@ -300,7 +335,7 @@ async function loadInterfaces() {
           </td>
         </tr>
       `;
-    }).join('') || '<tr><td colspan="9" class="py-4 text-center text-slate-500">No interface flows</td></tr>';
+    }).join('') || '<tr><td colspan="10" class="py-4 text-center text-slate-500">No interface flows</td></tr>';
 
   } catch (e) {
     console.error('Failed to load interfaces:', e);
@@ -735,15 +770,19 @@ async function loadDevicesList() {
       return `
       <tr class="hover:bg-slate-800/40">
         <td class="py-2 text-cyan-400">${d.device_id}</td>
-        <td class="py-2 font-semibold text-slate-200">${d.hostname}</td>
-        <td class="py-2 text-slate-300">${d.ip}</td>
+        <td class="py-2 font-semibold">
+          <button onclick="openDeviceDetailsModal('${d.device_id}')" class="text-slate-200 hover:text-cyan-400 underline decoration-slate-600 hover:decoration-cyan-400 text-left">${d.hostname}</button>
+        </td>
+        <td class="py-2">
+          <button onclick="openDeviceDetailsModal('${d.device_id}')" class="text-cyan-300 hover:text-cyan-200 underline decoration-cyan-500/40 text-left font-mono">${d.ip}</button>
+        </td>
         <td class="py-2"><span class="px-2 py-0.5 rounded text-[10px] font-bold ${getVendorBadgeClass(d.vendor)}">${d.vendor}</span></td>
         <td class="py-2 text-slate-400">${d.site}</td>
         <td class="py-2 text-slate-300 font-semibold">${d.flow_protocol}</td>
         <td class="py-2 text-slate-300">${d.snmp_configured ? `<span class="text-emerald-400">${d.snmp_community_masked}</span>` : '<span class="text-slate-500">Not Set</span>'}</td>
         <td class="py-2 text-center"><span class="px-2 py-0.5 rounded text-[10px] font-bold border ${snmpBadgeClass}">${snmpStatus}</span></td>
         <td class="py-2 text-center space-x-1">
-          <button onclick="openDeviceSnmpModal('${d.device_id}', '${d.ip}', '${safeHost}', '${safeVendor}', '${safeSite}', ${d.snmp_port || 161})" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-slate-700 text-[10px] font-semibold">SNMP Config</button>
+          <button onclick="openDeviceSnmpModal('${d.device_id}', '${d.ip}', '${safeHost}', '${safeVendor}', '${safeSite}', ${d.snmp_port || 161}, ${d.sampling_rate || 1})" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-slate-700 text-[10px] font-semibold">SNMP Config</button>
           ${d.snmp_configured ? `<button onclick="pollDeviceSnmpNow('${d.device_id}')" class="px-2 py-1 rounded bg-cyan-600/20 hover:bg-cyan-600/40 text-cyan-300 border border-cyan-500/40 text-[10px] font-semibold">Poll Now</button>` : ''}
         </td>
       </tr>
@@ -757,7 +796,7 @@ async function loadDevicesList() {
 
 window._autoDiscoveredDevicesMap = {};
 
-async function openDeviceSnmpModal(deviceId = '', ip = '', hostname = '', vendor = 'Auto-Discovered', site = 'Auto-Discovered Site', port = 161) {
+async function openDeviceSnmpModal(deviceId = '', ip = '', hostname = '', vendor = 'Auto-Discovered', site = 'Auto-Discovered Site', port = 161, samplingRate = 1) {
   const modal = document.getElementById('modal-device-snmp');
   const pickerWrap = document.getElementById('dev-snmp-auto-picker-wrapper');
   const fieldsWrap = document.getElementById('dev-snmp-fields-container');
@@ -773,6 +812,7 @@ async function openDeviceSnmpModal(deviceId = '', ip = '', hostname = '', vendor
     document.getElementById('dev-snmp-id').value = '';
     document.getElementById('dev-snmp-ip').value = '';
     document.getElementById('dev-snmp-community').value = '';
+    if (document.getElementById('dev-snmp-sampling')) document.getElementById('dev-snmp-sampling').value = 1;
     pickerWrap.classList.remove('hidden');
     fieldsWrap.classList.add('hidden');
     saveBtn.classList.add('hidden');
@@ -812,6 +852,7 @@ async function openDeviceSnmpModal(deviceId = '', ip = '', hostname = '', vendor
   document.getElementById('dev-snmp-site').value = site || 'Auto-Discovered Site';
   document.getElementById('dev-snmp-community').value = '';
   document.getElementById('dev-snmp-port').value = port || 161;
+  if (document.getElementById('dev-snmp-sampling')) document.getElementById('dev-snmp-sampling').value = samplingRate || 1;
   document.getElementById('dev-snmp-modal-title').innerText = `Configure SNMP for ${hostname || ip}`;
 }
 
@@ -833,6 +874,7 @@ function onAutoDiscoveredDeviceSelected(deviceId) {
   document.getElementById('dev-snmp-site').value = dev.site || 'Auto-Discovered Site';
   document.getElementById('dev-snmp-community').value = '';
   document.getElementById('dev-snmp-port').value = dev.snmp_port || 161;
+  if (document.getElementById('dev-snmp-sampling')) document.getElementById('dev-snmp-sampling').value = dev.sampling_rate || 1;
   fieldsWrap.classList.remove('hidden');
   saveBtn.classList.remove('hidden');
   document.getElementById('dev-snmp-community').focus();
@@ -850,6 +892,7 @@ async function submitDeviceSnmpConfig() {
   const site = document.getElementById('dev-snmp-site').value.trim();
   const community = document.getElementById('dev-snmp-community').value.trim();
   const port = parseInt(document.getElementById('dev-snmp-port').value || '161', 10);
+  const samplingRate = parseInt(document.getElementById('dev-snmp-sampling')?.value || '1', 10);
   const pollNow = document.getElementById('dev-snmp-poll-now').checked;
 
   if (!ip) {
@@ -866,6 +909,7 @@ async function submitDeviceSnmpConfig() {
         ip, hostname, vendor, site,
         snmp_community: community,
         snmp_port: port,
+        sampling_rate: samplingRate,
         snmp_enabled: Boolean(community),
         poll_now: pollNow && Boolean(community)
       })
@@ -2729,4 +2773,146 @@ async function executeClearHistoricalData() {
     console.error('Clear data error:', e);
     showToast('Error purging historical data', 'error');
   }
+}
+
+// ================= INTERFACE UTILIZATION HISTORY MODAL =================
+
+function openInterfaceHistoryModal(deviceId, ifIndex, ifName, ifAlias, deviceName, speedReadable) {
+  activeIfHistoryCtx = { deviceId, ifIndex, ifName, ifAlias, deviceName, speedReadable };
+  document.getElementById('if-hist-title').innerText = `${deviceName} — ${ifName} (${speedReadable || ''})`;
+  document.getElementById('if-hist-subtitle').innerText = ifAlias ? `Description: ${ifAlias}` : 'Traffic Utilization History (IN / OUT)';
+  document.getElementById('modal-interface-history').classList.remove('hidden');
+  loadInterfaceHistoryRange(60);
+}
+
+function closeInterfaceHistoryModal() {
+  document.getElementById('modal-interface-history').classList.add('hidden');
+}
+
+async function loadInterfaceHistoryRange(minutes) {
+  if (!activeIfHistoryCtx) return;
+  const { deviceId, ifIndex } = activeIfHistoryCtx;
+  await fetchAndRenderInterfaceHistory(`/api/v1/interfaces/history?device_id=${encodeURIComponent(deviceId)}&if_index=${ifIndex}&minutes=${minutes}`);
+}
+
+async function loadInterfaceHistoryCustom() {
+  if (!activeIfHistoryCtx) return;
+  const startDt = document.getElementById('if-hist-start').value;
+  const endDt = document.getElementById('if-hist-end').value;
+  if (!startDt || !endDt) {
+    showToast('Select both start and end date/time', 'warning');
+    return;
+  }
+  const { deviceId, ifIndex } = activeIfHistoryCtx;
+  await fetchAndRenderInterfaceHistory(`/api/v1/interfaces/history?device_id=${encodeURIComponent(deviceId)}&if_index=${ifIndex}&start_time=${encodeURIComponent(startDt)}&end_time=${encodeURIComponent(endDt)}`);
+}
+
+async function fetchAndRenderInterfaceHistory(url) {
+  try {
+    const res = await fetch(url);
+    const data = await res.json();
+    const sm = data.summary || {};
+    document.getElementById('if-hist-peak-in').innerText = `${Number(sm.peak_in_mbps || 0).toLocaleString()} Mbps`;
+    document.getElementById('if-hist-peak-out').innerText = `${Number(sm.peak_out_mbps || 0).toLocaleString()} Mbps`;
+    document.getElementById('if-hist-avg').innerText = `${Number(sm.avg_in_mbps || 0).toLocaleString()} / ${Number(sm.avg_out_mbps || 0).toLocaleString()} Mbps`;
+    document.getElementById('if-hist-peak-util').innerText = `${sm.peak_util_pct || 0}%`;
+
+    const el = document.getElementById('chart-interface-history');
+    if (!el) return;
+    if (!chartInterfaceHistory) chartInterfaceHistory = echarts.init(el);
+
+    const ts = data.timeseries || [];
+    if (!ts.length) {
+      chartInterfaceHistory.setOption({
+        backgroundColor: 'transparent',
+        graphic: [{
+          type: 'text', left: 'center', top: 'middle',
+          style: { text: 'No historical data recorded for this date range yet', fill: '#64748b', fontSize: 13 }
+        }],
+        xAxis: { show: false }, yAxis: { show: false }, series: []
+      }, true);
+      chartInterfaceHistory.resize();
+      return;
+    }
+
+    chartInterfaceHistory.setOption({
+      backgroundColor: 'transparent',
+      tooltip: { trigger: 'axis', backgroundColor: '#0f172a', borderColor: '#334155', textStyle: { color: '#f8fafc', fontSize: 12 } },
+      legend: { data: ['IN Traffic (Mbps)', 'OUT Traffic (Mbps)'], textStyle: { color: '#94a3b8' }, top: 6 },
+      grid: { left: 60, right: 25, top: 40, bottom: 30 },
+      xAxis: { type: 'category', data: ts.map(p => p.time_point), axisLabel: { color: '#94a3b8', fontSize: 10 }, axisLine: { lineStyle: { color: '#334155' } } },
+      yAxis: { type: 'value', name: 'Mbps', nameTextStyle: { color: '#94a3b8' }, axisLabel: { color: '#94a3b8', fontSize: 10 }, splitLine: { lineStyle: { color: '#1e293b' } } },
+      series: [
+        {
+          name: 'IN Traffic (Mbps)', type: 'line', smooth: true, showSymbol: false,
+          data: ts.map(p => p.in_mbps),
+          lineStyle: { color: '#06b6d4', width: 2 },
+          areaStyle: { color: 'rgba(6, 182, 212, 0.18)' }
+        },
+        {
+          name: 'OUT Traffic (Mbps)', type: 'line', smooth: true, showSymbol: false,
+          data: ts.map(p => p.out_mbps),
+          lineStyle: { color: '#10b981', width: 2 },
+          areaStyle: { color: 'rgba(16, 185, 129, 0.15)' }
+        }
+      ]
+    }, true);
+    chartInterfaceHistory.resize();
+  } catch (e) {
+    console.error('Interface history load error:', e);
+    showToast('Failed to load interface history', 'error');
+  }
+}
+
+// ================= DEVICE DETAILS MODAL =================
+
+async function openDeviceDetailsModal(deviceId) {
+  const modal = document.getElementById('modal-device-details');
+  modal.classList.remove('hidden');
+  document.getElementById('dev-det-title').innerText = 'Loading device details...';
+  document.getElementById('dev-det-meta').innerHTML = '';
+  document.getElementById('dev-det-if-body').innerHTML = '<tr><td colspan="6" class="py-4 text-center text-slate-500">Loading interfaces...</td></tr>';
+
+  try {
+    const res = await fetch(`/api/v1/devices/${encodeURIComponent(deviceId)}/details`);
+    const data = await res.json();
+    if (!data.device) {
+      document.getElementById('dev-det-title').innerText = 'Device not found';
+      return;
+    }
+    const d = data.device;
+    document.getElementById('dev-det-title').innerText = `${d.hostname} (${d.ip})`;
+    document.getElementById('dev-det-subtitle').innerText = `${d.vendor} · ${d.model || 'Router'} · ${d.site || 'Default Site'}`;
+    document.getElementById('dev-det-meta').innerHTML = `
+      <div class="bg-slate-900/80 p-3 rounded-xl border border-slate-800"><div class="text-slate-400">Management IP</div><div class="text-cyan-400 font-mono font-bold mt-0.5">${d.ip}</div></div>
+      <div class="bg-slate-900/80 p-3 rounded-xl border border-slate-800"><div class="text-slate-400">Flow Protocol / Sampling</div><div class="text-slate-200 font-bold mt-0.5">${d.flow_protocol || 'NetFlow'} (1:${d.sampling_rate || 1})</div></div>
+      <div class="bg-slate-900/80 p-3 rounded-xl border border-slate-800"><div class="text-slate-400">SNMP Community</div><div class="text-emerald-400 font-mono font-bold mt-0.5">${d.snmp_configured ? d.snmp_community_masked : 'Not Configured'}</div></div>
+      <div class="bg-slate-900/80 p-3 rounded-xl border border-slate-800"><div class="text-slate-400">SNMP Status</div><div class="text-amber-400 font-bold mt-0.5">${d.snmp_status || 'NOT_CONFIGURED'}</div></div>
+    `;
+
+    const ifaces = data.interfaces || [];
+    document.getElementById('dev-det-if-count').innerText = `${ifaces.length} interfaces`;
+    document.getElementById('dev-det-if-body').innerHTML = ifaces.map(i => {
+      const safeIf = (i.if_name || '').replace(/'/g, "\\'");
+      const safeAlias = (i.if_alias || '').replace(/'/g, "\\'");
+      const safeHost = (d.hostname || '').replace(/'/g, "\\'");
+      return `
+        <tr class="hover:bg-slate-800/40">
+          <td class="py-2 pr-2"><button onclick="closeDeviceDetailsModal(); openInterfaceHistoryModal('${d.device_id}', ${i.if_index}, '${safeIf}', '${safeAlias}', '${safeHost}', '${i.speed_readable}')" class="text-cyan-400 hover:text-cyan-300 underline font-semibold">${i.if_name}</button></td>
+          <td class="py-2 pr-2 text-slate-300 truncate max-w-xs">${i.if_alias || '-'}</td>
+          <td class="py-2 pr-2 text-slate-400">${i.speed_readable}</td>
+          <td class="py-2 pr-2 text-right text-cyan-300 font-semibold">${Number(i.in_mbps || 0).toLocaleString()} Mbps</td>
+          <td class="py-2 pr-2 text-right text-emerald-300 font-semibold">${Number(i.out_mbps || 0).toLocaleString()} Mbps</td>
+          <td class="py-2 text-right font-bold text-amber-400">${i.utilization_pct}%</td>
+        </tr>
+      `;
+    }).join('') || '<tr><td colspan="6" class="py-4 text-center text-slate-500">No interfaces polled or observed yet.</td></tr>';
+  } catch (e) {
+    console.error('Device details error:', e);
+    showToast('Failed to load device details', 'error');
+  }
+}
+
+function closeDeviceDetailsModal() {
+  document.getElementById('modal-device-details').classList.add('hidden');
 }

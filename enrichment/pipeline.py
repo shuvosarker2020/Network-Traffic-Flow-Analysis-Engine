@@ -32,6 +32,12 @@ def enrich_flow_record(rec: Dict[str, Any]) -> Dict[str, Any]:
         rec["site"] = dev["site"]
         rec["site_city"] = dev["city"]
         rec["site_country"] = dev["country"]
+        # Apply configured device sampling rate if packet didn't already carry one
+        cfg_rate = int(dev.get("sampling_rate") or 1)
+        if dev.get("sampling_rate_override") and int(rec.get("sampling_rate") or 1) <= 1 and cfg_rate > 1:
+            rec["bytes"] = int(rec.get("bytes") or 0) * cfg_rate
+            rec["packets"] = int(rec.get("packets") or 0) * cfg_rate
+            rec["sampling_rate"] = cfg_rate
     else:
         rec["device_id"] = "dev-unregistered"
         rec["device_name"] = exporter_ip

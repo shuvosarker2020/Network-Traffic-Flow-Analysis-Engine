@@ -114,11 +114,29 @@ class DuckDBStorageEngine(BaseStorageEngine):
             );
             """)
 
+            # 4. Interface SNMP & Utilization History Table
+            self.con.execute("""
+            CREATE TABLE IF NOT EXISTS interface_snmp_history (
+                timestamp TIMESTAMP,
+                device_id VARCHAR,
+                device_ip VARCHAR,
+                if_index INTEGER,
+                if_name VARCHAR,
+                if_alias VARCHAR,
+                speed_bps BIGINT,
+                in_mbps DOUBLE,
+                out_mbps DOUBLE,
+                in_util_pct DOUBLE,
+                out_util_pct DOUBLE
+            );
+            """)
+
             # Create analytical indexes on high-cardinality search fields
             self.con.execute("CREATE INDEX IF NOT EXISTS idx_flows_ts ON raw_flows(timestamp);")
             self.con.execute("CREATE INDEX IF NOT EXISTS idx_flows_dev ON raw_flows(device_id);")
             self.con.execute("CREATE INDEX IF NOT EXISTS idx_flows_src_dst ON raw_flows(src_ip, dst_ip);")
             self.con.execute("CREATE INDEX IF NOT EXISTS idx_flows_as ON raw_flows(src_as, dst_as);")
+            self.con.execute("CREATE INDEX IF NOT EXISTS idx_if_hist ON interface_snmp_history(device_id, if_index, timestamp);")
 
             # Schema migration for Upstream Provider & Service
             try:
@@ -209,6 +227,39 @@ class DuckDBStorageEngine(BaseStorageEngine):
                 return len(rows)
             except Exception as e:
                 logger.error(f"Error bulk inserting into DuckDB: {e}")
+                return 0
+
+    def insert_interface_history(self, records: List[Dict[str, Any]]) -> int:
+        if not records or self.read_only:
+            return 0
+        import datetime
+        rows = []
+        for r in records:
+            ts = r.get("last_poll_ts") or time.time()
+            if isinstance(ts, (int, float)):
+                ts = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc)
+            rows.append((
+                ts,
+                r.get("device_id", ""),
+                r.get("device_ip", ""),
+                int(r.get("if_index", 0)),
+                r.get("name", ""),
+                r.get("alias", ""),
+                int(r.get("speed_bps", 0)),
+                float(r.get("snmp_in_mbps", 0.0)),
+                float(r.get("snmp_out_mbps", 0.0)),
+                float(r.get("snmp_in_util_pct", 0.0)),
+                float(r.get("snmp_out_util_pct", 0.0)),
+            ))
+        with self.lock:
+            try:
+                self.con.executemany(
+                    "INSERT INTO interface_snmp_history (timestamp, device_id, device_ip, if_index, if_name, if_alias, speed_bps, in_mbps, out_mbps, in_util_pct, out_util_pct) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    rows
+                )
+                return len(rows)
+            except Exception as e:
+                logger.debug(f"Error inserting interface history: {e}")
                 return 0
 
     def query(self, sql: str, params: Optional[dict] = None) -> List[Dict[str, Any]]:

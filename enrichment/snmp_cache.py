@@ -23,6 +23,7 @@ class SNMPTelemetryCache:
         self.devices: Dict[str, Dict[str, Any]] = {}
         self.device_by_ip: Dict[str, Dict[str, Any]] = {}
         self.interfaces: Dict[str, Dict[str, Any]] = {}
+        self.history_sink = None
         self.default_snmp_community: str = ""
         self._load_default_snmp()
         self.load_metadata(devices_file, interfaces_file)
@@ -128,6 +129,7 @@ class SNMPTelemetryCache:
         hostname: Optional[str] = None,
         vendor: Optional[str] = None,
         site: Optional[str] = None,
+        sampling_rate: Optional[int] = None,
     ) -> Optional[Dict[str, Any]]:
         dev = self.devices.get(device_id)
         if not dev:
@@ -149,6 +151,9 @@ class SNMPTelemetryCache:
             dev["vendor"] = vendor.strip()
         if site:
             dev["site"] = site.strip()
+        if sampling_rate is not None and int(sampling_rate) >= 1:
+            dev["sampling_rate"] = int(sampling_rate)
+            dev["sampling_rate_override"] = int(sampling_rate) > 1
         self.device_by_ip[dev["ip"]] = dev
         self.save_devices()
         return dev
@@ -178,6 +183,11 @@ class SNMPTelemetryCache:
                         if_info["site"] = dev.get("site", "Default Site")
                         self.interfaces[key] = if_info
                 self.save_interfaces()
+                if self.history_sink is not None and hasattr(self.history_sink, "insert_interface_history"):
+                    try:
+                        self.history_sink.insert_interface_history(list(res["interfaces"].values()))
+                    except Exception:
+                        pass
             self.save_devices()
             return {
                 "status": "SUCCESS",

@@ -158,6 +158,7 @@ async def snmp_polling_worker():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Initializing AegisFlow Network Intelligence Engine...")
+    snmp_cache.history_sink = storage
     
     # Pre-seed historical telemetry only if explicitly enabled in config.yaml
     if config.get("simulation", {}).get("seed_on_empty_db", False):
@@ -315,12 +316,30 @@ def get_interface_utilization(
     minutes: int = 15,
     device_name: str = None,
     if_description: str = None,
+    status: str = None,
 ):
     return interface_analyzer.get_interface_utilization(
         limit=limit,
         minutes=minutes,
         device_name=device_name,
         if_description=if_description,
+        status_filter=status,
+    )
+
+@app.get("/api/v1/interfaces/history")
+def get_interface_history(
+    device_id: str = Query(...),
+    if_index: int = Query(...),
+    minutes: int = 60,
+    start_time: str = None,
+    end_time: str = None,
+):
+    return interface_analyzer.get_interface_history(
+        device_id=device_id,
+        if_index=if_index,
+        minutes=minutes,
+        start_time=start_time,
+        end_time=end_time,
     )
 
 @app.get("/api/v1/interfaces/utilization/export")
@@ -491,6 +510,7 @@ async def configure_device_snmp(device_id: str, request: Request):
         hostname=req.get("hostname"),
         vendor=req.get("vendor"),
         site=req.get("site"),
+        sampling_rate=req.get("sampling_rate"),
     )
     if not dev:
         return JSONResponse(status_code=404, content={"error": f"Device {device_id} not found"})
@@ -498,7 +518,7 @@ async def configure_device_snmp(device_id: str, request: Request):
     poll_result = None
     if req.get("poll_now") and dev.get("snmp_enabled"):
         loop = asyncio.get_running_loop()
-        poll_result = await loop.run_in_executor(None, snmp_cache.poll_device_and_update, device_id, 2.5)
+        poll_result = await loop.run_in_executor(_snmp_executor, snmp_cache.poll_device_and_update, device_id, 1.5)
 
     safe_dev = dict(dev)
     comm = safe_dev.pop("snmp_community", "")
@@ -509,10 +529,31 @@ async def configure_device_snmp(device_id: str, request: Request):
 async def poll_device_snmp_endpoint(device_id: str):
     """Triggers an immediate SNMPv2c poll for interface descriptions, speeds, and traffic counters."""
     loop = asyncio.get_running_loop()
-    result = await loop.run_in_executor(None, snmp_cache.poll_device_and_update, device_id, 2.5)
+    result = await loop.run_in_executor(_snmp_executor, snmp_cache.poll_device_and_update, device_id, 1.5)
     if result.get("status") != "SUCCESS":
         return JSONResponse(status_code=400, content=result)
     return result
+
+@app.get("/api/v1/devices/{device_id}/details")
+def get_device_details(device_id: str):
+    """Returns full device metadata and all interfaces belonging to this router."""
+    dev = snmp_cache.devices.get(device_id)
+    if not dev:
+        return JSONResponse(status_code=404, content={"error": f"Device {device_id} not found"})
+    safe_dev = dict(dev)
+    comm = safe_dev.pop("snmp_community", "")
+    safe_dev["snmp_configured"] = bool(comm)
+    safe_dev["snmp_community_masked"] = ("••••" + comm[-2:]) if len(comm) > 2 else ("••••" if comm else "")
+
+    dev_ip = dev.get("ip", "")
+    interfaces = interface_analyzer.get_interface_utilization(limit=200, minutes=60, device_name=dev.get("hostname") or dev_ip)
+    interfaces = [i for i in interfaces if i.get("device_id") == device_id or i.get("device_ip") == dev_ip]
+
+    return {
+        "device": safe_dev,
+        "interface_count": len(interfaces),
+        "interfaces": interfaces
+    }
 
 @app.get("/api/v1/raw-flows")
 def get_raw_flows(limit: int = 50, src_ip: str = None, dst_ip: str = None, protocol: int = None, dscp: int = None, start_time: str = None, end_time: str = None):

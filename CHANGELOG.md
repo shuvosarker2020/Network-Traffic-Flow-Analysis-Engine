@@ -3,6 +3,18 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.4.0] - 2026-12-03
+
+### Added
+- **Separate IN / OUT Traffic Columns**: Split Interface Utilization table into distinct **IN Traffic** and **OUT Traffic** columns displaying true wire-rate Mbps & Gbps.
+- **Interface Utilization History Modal with Date Range Picker**: Clicking any interface name opens an interactive ECharts IN/OUT history chart (`GET /api/v1/interfaces/history`, backed by `interface_snmp_history` table in DuckDB and `raw_flows` fallback) with `1H`, `6H`, `24H`, `7D`, `30D`, and custom date range selection.
+- **Clickable Saturation & Warning Filter Buttons**: Clicking **`>80% Saturated`**, **`>65% Warning`**, **`Healthy`**, or **`All`** filters the Interfaces table to show only matching interfaces (`GET /api/v1/interfaces/utilization?status=...`).
+- **Clickable Device Details Modal**: Clicking any Device Hostname or Management IP in the Devices or Interfaces tables opens a router details modal (`GET /api/v1/devices/{id}/details`) showing metadata, SNMP status, and all interfaces on that router.
+- **Sampling Rate Configuration (`1:N`)**: Added optional NetFlow/IPFIX sampling rate override in Device SNMP Config (`enrichment/pipeline.py`).
+
+### Fixed
+- **Accurate Throughput Calculation**: `analytics/interface_analyzer.py` now uses true SNMP 64-bit hardware counter rates (`snmp_in_mbps`, `snmp_out_mbps`) when available and computes flow rates over actual active flow span (`GREATEST(60, span_sec)`) instead of diluting short bursts over the full 15-minute window.
+
 ## [2.3.2] - 2026-12-03
 
 ### Fixed
