@@ -98,14 +98,16 @@ async def ingestion_worker():
             logger.error(f"Error in ingestion worker: {e}")
 
 async def live_traffic_ticker():
-    """Generates continuous live ambient traffic so the UI live dashboard pulses realistically."""
+    """Broadcasts live KPI ticks and optionally generates ambient demo traffic if simulation is enabled."""
+    sim_enabled = bool(config.get("simulation", {}).get("live_ticker_enabled", False))
     while True:
         try:
             await asyncio.sleep(3.0)
-            live_batch = generate_random_flow_records(count=80)
-            storage.insert_flows(live_batch)
+            if sim_enabled:
+                live_batch = generate_random_flow_records(count=80)
+                storage.insert_flows(live_batch)
             
-            # Broadcast live KPI tick
+            # Broadcast live KPI tick from actual storage
             kpi = top_talkers.get_overview_kpis(minutes=15)
             await broadcast_ws({"type": "KPI_TICK", "data": kpi})
         except asyncio.CancelledError:
@@ -133,11 +135,14 @@ async def attack_campaign_worker():
 async def lifespan(app: FastAPI):
     logger.info("Initializing AegisFlow Network Intelligence Engine...")
     
-    # Pre-seed historical telemetry if database is empty
-    count_check = storage.query("SELECT COUNT(*) AS c FROM raw_flows;")
-    if not count_check or count_check[0].get("c", 0) < 500:
-        seed_initial_telemetry(storage, hours=2, flows_per_batch=400)
-        inject_attacks_into_storage(storage)
+    # Pre-seed historical telemetry only if explicitly enabled in config.yaml
+    if config.get("simulation", {}).get("seed_on_empty_db", False):
+        count_check = storage.query("SELECT COUNT(*) AS c FROM raw_flows;")
+        if not count_check or count_check[0].get("c", 0) < 500:
+            seed_initial_telemetry(storage, hours=2, flows_per_batch=400)
+            inject_attacks_into_storage(storage)
+    else:
+        logger.info("Production mode: sample telemetry seeding is disabled. Ready for live router flows.")
 
     # Start UDP Flow Listeners
     await listener_mgr.start_listeners(config)

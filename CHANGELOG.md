@@ -1,0 +1,24 @@
+# Changelog
+
+All notable changes to **AegisFlow** are documented in this file.
+This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
+
+## [2.1.0] - 2026-12-03
+
+### Added
+- **Production Clean Mode (`simulation` config)**: Added `simulation.seed_on_empty_db` and `simulation.live_ticker_enabled` flags in `config/config.yaml` (default `false` so no sample/demo data is generated in production).
+- **Historical & Sample Data Purge Utility**: Added `scripts/clear_historical_data.py` to wipe DuckDB/ClickHouse historical flows, report run history, spooled notifications, and optionally pre-seeded sample devices/interfaces (`--clear-sample-devices`, `--clear-reports`).
+- **Version Tracking**: Added `VERSION` and `CHANGELOG.md` for release and GitHub tag tracking.
+
+### Fixed
+- Moved `from fastapi import Request` to top-level imports in `api/main.py` before route definitions (`0441d06`).
+- Added missing `Tuple` import in `analytics/upstream_manager.py` (`6d0af01`).
+- Anchored working directory and `sys.path` in `run.py` to script root (`0107c8c`).
+- Added `/index.html` and `/dashboard` routes and non-blocking report scheduler execution in `api/main.py` and `reports/scheduler.py` (`f75c72a`).
+
+## [2.0.0] - 2026-11-11
+
+### Added
+- **Server Deployment Suite**: Added `deploy/install.sh`, `deploy/aegisflow.service`, `deploy/nginx-aegisflow.conf`, and `deploy/sysctl-tuning.conf` (`8aba556`).
+- **Custom Date Filtering & Demand Comparison Studio**: Added custom date range pickers, presets (`Today`, `Yesterday`, `Last 7D`, `Last 30D`), and Day-to-Day (DoD), Week-to-Week (WoW), Month-by-Month (MoM) comparison charts and dimensional deltas (`3600c94`).
+- **Upstream Bandwidth Management & IIG Traffic Shift (>1,000 Gbps)**: Multi-provider capacity tracking, congestion alerts, automated BGP shift policies, multi-parameter flow mapping, and Mobile PWA support.

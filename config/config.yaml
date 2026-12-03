@@ -62,3 +62,9 @@ alerting:
   dispatch_webhook: "http://localhost:8080/api/v1/alerts/mock-webhook"
   email_notifications: false
   slack_notifications: false
+
+simulation:
+  # Set to false for production (only real NetFlow/IPFIX/sFlow telemetry from routers)
+  # Set to true only for lab/demo environments
+  seed_on_empty_db: false
+  live_ticker_enabled: false
