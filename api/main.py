@@ -9,7 +9,7 @@ import time
 import yaml
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
@@ -341,8 +341,6 @@ def get_raw_flows(limit: int = 50, src_ip: str = None, dst_ip: str = None, proto
     return rows
 
 # ================= MULTI-CONDITION PATTERN ENGINE =================
-
-from fastapi import Request
 
 @app.post("/api/v1/pattern/query")
 async def query_traffic_pattern(request: Request):
