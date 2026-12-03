@@ -359,7 +359,7 @@ async def get_pattern_multiview(request: Request):
     req = await request.json()
     criteria = dict(req)
     minutes = int(criteria.pop("time_window_minutes", 60) or 60)
-    preset = str(criteria.pop("preset", "CDN_ENTRY_EXIT") or "CDN_ENTRY_EXIT")
+    preset = str(criteria.pop("preset", "DYNAMIC") or "DYNAMIC")
     return pattern_engine.get_multiview_flow_data(criteria, minutes=minutes, preset=preset)
 
 @app.post("/api/v1/pattern/compare")

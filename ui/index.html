@@ -128,10 +128,7 @@
       </button>
       <button onclick="jumpToCdnSankey()" id="nav-cdn-sankey" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
         <i class="fa-solid fa-water text-cyan-400 w-5"></i>
-        <div class="flex items-center justify-between w-full">
-          <span>CDN Flow (Sankey)</span>
-          <span class="px-1.5 py-0.2 rounded text-[10px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/30">★ Pic</span>
-        </div>
+        <span>CDN Flow (Sankey)</span>
       </button>
       <button onclick="switchTab('top-talkers')" id="nav-top-talkers" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
         <i class="fa-solid fa-bolt text-amber-400 w-5"></i>
@@ -638,19 +635,15 @@
             <!-- View Switcher Toolbar -->
             <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-4 pb-3 border-b border-slate-800/80">
               <div class="flex items-center space-x-3">
-                <span id="active-view-badge" class="px-2.5 py-1 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-xs font-bold flex items-center space-x-1.5 shadow-sm shadow-amber-500/10">
-                  <i class="fa-solid fa-star text-amber-400"></i>
-                  <span>★ Saved View: CDN Traffic Network Entry & Exit</span>
+                <span id="active-view-badge" class="px-2.5 py-1 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-xs font-bold flex items-center space-x-1.5">
+                  <i class="fa-solid fa-diagram-project text-cyan-400"></i>
+                  <span>Dynamic Multi-Condition Flow Visualization</span>
                 </span>
-                <select id="select-pattern-preset" onchange="onPresetSelected(this.value)" class="bg-slate-900 border border-slate-700 text-xs text-slate-200 rounded px-2.5 py-1.5 outline-none focus:border-cyan-500 font-medium">
-                  <option value="CDN_ENTRY_EXIT" selected>★ CDN Traffic Network Entry and Exit (Saved View)</option>
-                  <option value="DYNAMIC">🌐 Multi-Condition Filter Telemetry</option>
-                </select>
               </div>
 
               <!-- Graph Change Option Buttons -->
               <div class="flex items-center flex-wrap gap-1.5 bg-slate-900/90 p-1.5 rounded-xl border border-slate-800">
-                <button onclick="switchGraphView('sankey')" id="btn-view-sankey" class="px-3 py-1.5 rounded-lg bg-cyan-600/30 text-cyan-300 border border-cyan-500/50 text-xs font-bold flex items-center space-x-1.5 shadow-sm shadow-cyan-500/20" title="Sankey Flow Diagram (As Attached Picture)">
+                <button onclick="switchGraphView('sankey')" id="btn-view-sankey" class="px-3 py-1.5 rounded-lg bg-cyan-600/30 text-cyan-300 border border-cyan-500/50 text-xs font-bold flex items-center space-x-1.5 shadow-sm shadow-cyan-500/20" title="Sankey Flow Diagram">
                   <i class="fa-solid fa-water text-cyan-400"></i>
                   <span>Sankey Flow</span>
                 </button>

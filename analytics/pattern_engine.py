@@ -672,21 +672,19 @@ class TrafficPatternEngine:
             }
         }
 
-    def get_multiview_flow_data(self, criteria: Dict[str, Any], minutes: int = 60, preset: str = "CDN_ENTRY_EXIT") -> Dict[str, Any]:
+    def get_multiview_flow_data(self, criteria: Dict[str, Any], minutes: int = 60, preset: str = "DYNAMIC") -> Dict[str, Any]:
         """
         Generates full multi-view dataset across:
-        - Sankey Flow Diagram (exact 5-stage entry/exit view as in Kentik picture or dynamic stages)
+        - Sankey Flow Diagram (dynamic stages from live flow telemetry)
         - Ranked Bar Charts (providers, prefixes, interconnects, devices)
         - Interactive Flow Data Table (with search, sort, metrics, CSV export)
         - Time-Series Wave (wire-rate mbps and pps over time)
         - Treemap Matrix (hierarchical rectangular volume packing)
         - Sunburst Flow (radial multi-level concentric rings)
         """
-        # If user explicitly requested the CDN Saved Preset, or if criteria is empty and preset is CDN_ENTRY_EXIT:
-        if preset == "CDN_ENTRY_EXIT" or (preset != "DYNAMIC" and not any(criteria.values())):
+        if preset == "CDN_ENTRY_EXIT":
             return self._build_cdn_entry_exit_view(minutes=minutes)
-        else:
-            return self._build_dynamic_multiview(criteria=criteria, minutes=minutes)
+        return self._build_dynamic_multiview(criteria=criteria, minutes=minutes)
 
     def _build_cdn_entry_exit_view(self, minutes: int = 60) -> Dict[str, Any]:
         """

@@ -3,6 +3,12 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.1.1] - 2026-12-03
+
+### Changed
+- **Dynamic Graph Generation Only**: Removed `★ Pic` badge from sidebar (`CDN Flow (Sankey)`), removed `★ Saved View: CDN Traffic Network Entry & Exit` badge and preset selector from Pattern Studio (`ui/index.html`, `ui/js/app.js`).
+- **Real-Time Telemetry Default**: Changed `get_multiview_flow_data()` default preset in `analytics/pattern_engine.py` and `api/main.py` to `DYNAMIC` so all graphs are generated dynamically from live router flow telemetry rather than static saved views.
+
 ## [2.1.0] - 2026-12-03
 
 ### Added

@@ -788,7 +788,7 @@ let patternOptionsLoaded = false;
 let currentPatternViewMode = 'sankey';
 let currentBarCategory = 'providers';
 let activePatternMultiviewData = null;
-let currentPatternPreset = 'CDN_ENTRY_EXIT';
+let currentPatternPreset = 'DYNAMIC';
 
 async function loadPatternStudio() {
   if (!patternOptionsLoaded) {
@@ -992,24 +992,17 @@ function exportPatternDataToCSV() {
 }
 
 function onPresetSelected(presetId) {
-  currentPatternPreset = presetId;
+  currentPatternPreset = 'DYNAMIC';
   const badge = document.getElementById('active-view-badge');
-  if (presetId === 'CDN_ENTRY_EXIT') {
-    if (badge) badge.innerText = "★ Saved View: CDN Traffic Network Entry & Exit";
-    resetPatternFilterFields();
-  } else {
-    if (badge) badge.innerText = "Dynamic Multi-Condition Filter Flow";
-  }
+  if (badge) badge.innerHTML = '<i class="fa-solid fa-diagram-project text-cyan-400"></i><span>Dynamic Multi-Condition Flow Visualization</span>';
   executePatternQuery();
 }
 
 function jumpToCdnSankey() {
   switchTab('pattern');
-  const sel = document.getElementById('select-pattern-preset');
-  if (sel) sel.value = 'CDN_ENTRY_EXIT';
-  currentPatternPreset = 'CDN_ENTRY_EXIT';
+  currentPatternPreset = 'DYNAMIC';
   const badge = document.getElementById('active-view-badge');
-  if (badge) badge.innerText = "★ Saved View: CDN Traffic Network Entry & Exit";
+  if (badge) badge.innerHTML = '<i class="fa-solid fa-diagram-project text-cyan-400"></i><span>Dynamic Multi-Condition Flow Visualization</span>';
   switchGraphView('sankey');
   
   // Highlight sidebar item
