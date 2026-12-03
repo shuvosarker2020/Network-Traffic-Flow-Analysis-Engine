@@ -3,6 +3,11 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.3.1] - 2026-12-03
+
+### Changed
+- **Auto-Discovered Device IP Picker for SNMP Setup**: Clicking **Add Device / SNMP** in the Devices tab now displays a dropdown listing only auto-discovered flow device IPs (`GET /api/v1/devices?auto_discovered=true`). Once an IP is selected, the SNMP Community and router polling options appear for immediate configuration and polling.
+
 ## [2.3.0] - 2026-12-03
 
 ### Added

@@ -2172,55 +2172,70 @@ interface 100GE1/0/1
       </div>
       <div class="space-y-3 text-xs">
         <input type="hidden" id="dev-snmp-id">
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label class="block text-slate-300 font-semibold mb-1">Router Management IP *</label>
-            <input type="text" id="dev-snmp-ip" placeholder="e.g. 10.254.1.1" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-2 text-slate-100 outline-none focus:border-cyan-500 font-mono">
-          </div>
-          <div>
-            <label class="block text-slate-300 font-semibold mb-1">Device Hostname</label>
-            <input type="text" id="dev-snmp-hostname" placeholder="e.g. cisco-core-01" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-2 text-slate-100 outline-none focus:border-cyan-500">
-          </div>
+
+        <!-- Auto-Discovered Device IP Picker (shown when clicking "Add Device / SNMP") -->
+        <div id="dev-snmp-auto-picker-wrapper" class="hidden p-3 bg-slate-900/70 rounded-xl border border-cyan-500/30 space-y-2">
+          <label class="block text-cyan-300 font-semibold">Select Auto-Discovered Flow Device IP *</label>
+          <select id="dev-snmp-auto-select" onchange="onAutoDiscoveredDeviceSelected(this.value)" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-2 text-slate-100 outline-none focus:border-cyan-500 font-mono">
+            <option value="">-- Select an auto-discovered device IP --</option>
+          </select>
+          <p id="dev-snmp-auto-empty" class="hidden text-[11px] text-amber-400">
+            No auto-discovered flow devices found yet. Send NetFlow / IPFIX / sFlow packets from a router first, then it will appear here.
+          </p>
         </div>
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label class="block text-slate-300 font-semibold mb-1">Vendor</label>
-            <select id="dev-snmp-vendor" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-2 text-slate-100 outline-none focus:border-cyan-500">
-              <option value="Cisco">Cisco</option>
-              <option value="Juniper">Juniper</option>
-              <option value="Huawei">Huawei</option>
-              <option value="Nokia">Nokia</option>
-              <option value="ZTE">ZTE</option>
-              <option value="MikroTik">MikroTik</option>
-              <option value="Auto-Discovered">Auto-Discovered</option>
-            </select>
-          </div>
-          <div>
-            <label class="block text-slate-300 font-semibold mb-1">Datacenter / Site</label>
-            <input type="text" id="dev-snmp-site" placeholder="e.g. Central DC" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-2 text-slate-100 outline-none focus:border-cyan-500">
-          </div>
-        </div>
-        <div class="p-3 bg-slate-900/70 rounded-xl border border-slate-800 space-y-3">
-          <span class="block text-[11px] font-bold text-cyan-400 uppercase">SNMPv2c Polling Settings (Interface Descriptions &amp; Utilization)</span>
-          <div class="grid grid-cols-3 gap-2">
-            <div class="col-span-2">
-              <label class="block text-slate-300 font-semibold mb-1">SNMP Community String</label>
-              <input type="password" id="dev-snmp-community" placeholder="e.g. public or noc-ro-comm" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-1.5 text-slate-100 outline-none focus:border-cyan-500 font-mono">
+
+        <!-- SNMP & Device Fields (shown after selecting an auto-discovered IP or editing a row) -->
+        <div id="dev-snmp-fields-container" class="space-y-3">
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-slate-300 font-semibold mb-1">Router Management IP *</label>
+              <input type="text" id="dev-snmp-ip" readonly class="w-full bg-slate-950 border border-slate-700 rounded px-3 py-2 text-cyan-300 outline-none font-mono">
             </div>
             <div>
-              <label class="block text-slate-300 font-semibold mb-1">UDP Port</label>
-              <input type="number" id="dev-snmp-port" value="161" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-1.5 text-slate-100 outline-none focus:border-cyan-500 font-mono">
+              <label class="block text-slate-300 font-semibold mb-1">Device Hostname</label>
+              <input type="text" id="dev-snmp-hostname" placeholder="e.g. cisco-core-01" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-2 text-slate-100 outline-none focus:border-cyan-500">
             </div>
           </div>
-          <label class="flex items-center space-x-2 text-slate-300 cursor-pointer">
-            <input type="checkbox" id="dev-snmp-poll-now" checked class="rounded border-slate-700 bg-slate-800 text-cyan-500">
-            <span>Poll router via SNMP immediately after saving (fetches <code class="text-cyan-400">sysName</code>, <code class="text-cyan-400">ifAlias</code>, <code class="text-cyan-400">ifHighSpeed</code>, &amp; traffic counters)</span>
-          </label>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-slate-300 font-semibold mb-1">Vendor</label>
+              <select id="dev-snmp-vendor" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-2 text-slate-100 outline-none focus:border-cyan-500">
+                <option value="Auto-Discovered">Auto-Discovered</option>
+                <option value="Cisco">Cisco</option>
+                <option value="Juniper">Juniper</option>
+                <option value="Huawei">Huawei</option>
+                <option value="Nokia">Nokia</option>
+                <option value="ZTE">ZTE</option>
+                <option value="MikroTik">MikroTik</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-slate-300 font-semibold mb-1">Datacenter / Site</label>
+              <input type="text" id="dev-snmp-site" placeholder="e.g. Central DC" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-2 text-slate-100 outline-none focus:border-cyan-500">
+            </div>
+          </div>
+          <div class="p-3 bg-slate-900/70 rounded-xl border border-slate-800 space-y-3">
+            <span class="block text-[11px] font-bold text-cyan-400 uppercase">SNMPv2c Polling Settings (Interface Descriptions &amp; Utilization)</span>
+            <div class="grid grid-cols-3 gap-2">
+              <div class="col-span-2">
+                <label class="block text-slate-300 font-semibold mb-1">SNMP Community String *</label>
+                <input type="password" id="dev-snmp-community" placeholder="e.g. public or noc-ro-comm" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-1.5 text-slate-100 outline-none focus:border-cyan-500 font-mono">
+              </div>
+              <div>
+                <label class="block text-slate-300 font-semibold mb-1">UDP Port</label>
+                <input type="number" id="dev-snmp-port" value="161" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-1.5 text-slate-100 outline-none focus:border-cyan-500 font-mono">
+              </div>
+            </div>
+            <label class="flex items-center space-x-2 text-slate-300 cursor-pointer">
+              <input type="checkbox" id="dev-snmp-poll-now" checked class="rounded border-slate-700 bg-slate-800 text-cyan-500">
+              <span>Poll router via SNMP immediately after saving (fetches <code class="text-cyan-400">sysName</code>, <code class="text-cyan-400">ifAlias</code>, <code class="text-cyan-400">ifHighSpeed</code>, &amp; traffic counters)</span>
+            </label>
+          </div>
         </div>
       </div>
       <div class="flex items-center justify-end space-x-2 pt-2">
         <button onclick="closeDeviceSnmpModal()" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold">Cancel</button>
-        <button onclick="submitDeviceSnmpConfig()" class="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center space-x-1.5 shadow-lg shadow-cyan-600/30">
+        <button id="btn-save-device-snmp" onclick="submitDeviceSnmpConfig()" class="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center space-x-1.5 shadow-lg shadow-cyan-600/30">
           <i class="fa-solid fa-floppy-disk"></i>
           <span>Save &amp; Poll SNMP</span>
         </button>

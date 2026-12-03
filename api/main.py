@@ -403,8 +403,10 @@ def get_chargebacks(days: int = 30):
     return billing_engine.generate_tenant_chargeback_report(days=days)
 
 @app.get("/api/v1/devices")
-def get_devices(limit: int = 100, vendor: str = None, site: str = None):
+def get_devices(limit: int = 100, vendor: str = None, site: str = None, auto_discovered: bool = None):
     devices = list(snmp_cache.devices.values())
+    if auto_discovered is True:
+        devices = [d for d in devices if d.get("auto_discovered") is True or d.get("vendor") == "Auto-Discovered"]
     if vendor:
         devices = [d for d in devices if d.get("vendor", "").lower() == vendor.lower()]
     if site:

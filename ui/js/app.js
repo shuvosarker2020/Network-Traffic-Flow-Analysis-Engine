@@ -755,20 +755,87 @@ async function loadDevicesList() {
   }
 }
 
-function openDeviceSnmpModal(deviceId = '', ip = '', hostname = '', vendor = 'Cisco', site = 'Central DC', port = 161) {
+window._autoDiscoveredDevicesMap = {};
+
+async function openDeviceSnmpModal(deviceId = '', ip = '', hostname = '', vendor = 'Auto-Discovered', site = 'Auto-Discovered Site', port = 161) {
+  const modal = document.getElementById('modal-device-snmp');
+  const pickerWrap = document.getElementById('dev-snmp-auto-picker-wrapper');
+  const fieldsWrap = document.getElementById('dev-snmp-fields-container');
+  const saveBtn = document.getElementById('btn-save-device-snmp');
+  const selectEl = document.getElementById('dev-snmp-auto-select');
+  const emptyEl = document.getElementById('dev-snmp-auto-empty');
+
+  modal.classList.remove('hidden');
+
+  if (!deviceId) {
+    // Mode: Add Device / SNMP -> Show ONLY auto-discovered device IPs first
+    document.getElementById('dev-snmp-modal-title').innerText = 'Select Auto-Discovered Device & Add SNMP Community';
+    document.getElementById('dev-snmp-id').value = '';
+    document.getElementById('dev-snmp-ip').value = '';
+    document.getElementById('dev-snmp-community').value = '';
+    pickerWrap.classList.remove('hidden');
+    fieldsWrap.classList.add('hidden');
+    saveBtn.classList.add('hidden');
+    emptyEl.classList.add('hidden');
+    selectEl.innerHTML = '<option value="">Loading auto-discovered devices...</option>';
+
+    try {
+      const res = await fetch('/api/v1/devices?auto_discovered=true&limit=200');
+      const data = await res.json();
+      const devs = data.devices || [];
+      window._autoDiscoveredDevicesMap = {};
+      if (!devs.length) {
+        selectEl.innerHTML = '<option value="">-- No auto-discovered devices --</option>';
+        emptyEl.classList.remove('hidden');
+      } else {
+        selectEl.innerHTML = '<option value="">-- Select Auto-Discovered Device IP --</option>' +
+          devs.map(d => {
+            window._autoDiscoveredDevicesMap[d.device_id] = d;
+            const snmpTag = d.snmp_configured ? ' [SNMP Set]' : ' [No SNMP]';
+            return `<option value="${d.device_id}">${d.ip} — ${d.hostname}${snmpTag}</option>`;
+          }).join('');
+      }
+    } catch (e) {
+      selectEl.innerHTML = '<option value="">Failed to load auto-discovered devices</option>';
+    }
+    return;
+  }
+
+  // Mode: Direct row "SNMP Config"
+  pickerWrap.classList.add('hidden');
+  fieldsWrap.classList.remove('hidden');
+  saveBtn.classList.remove('hidden');
   document.getElementById('dev-snmp-id').value = deviceId;
-  const ipEl = document.getElementById('dev-snmp-ip');
-  ipEl.value = ip;
-  ipEl.readOnly = Boolean(deviceId);
+  document.getElementById('dev-snmp-ip').value = ip;
   document.getElementById('dev-snmp-hostname').value = hostname;
-  document.getElementById('dev-snmp-vendor').value = vendor || 'Cisco';
-  document.getElementById('dev-snmp-site').value = site || 'Central DC';
+  document.getElementById('dev-snmp-vendor').value = vendor || 'Auto-Discovered';
+  document.getElementById('dev-snmp-site').value = site || 'Auto-Discovered Site';
   document.getElementById('dev-snmp-community').value = '';
   document.getElementById('dev-snmp-port').value = port || 161;
-  document.getElementById('dev-snmp-modal-title').innerText = deviceId
-    ? `Configure SNMP for ${hostname || ip}`
-    : 'Add Router & Configure SNMP Community';
-  document.getElementById('modal-device-snmp').classList.remove('hidden');
+  document.getElementById('dev-snmp-modal-title').innerText = `Configure SNMP for ${hostname || ip}`;
+}
+
+function onAutoDiscoveredDeviceSelected(deviceId) {
+  const fieldsWrap = document.getElementById('dev-snmp-fields-container');
+  const saveBtn = document.getElementById('btn-save-device-snmp');
+  const dev = window._autoDiscoveredDevicesMap[deviceId];
+  if (!deviceId || !dev) {
+    fieldsWrap.classList.add('hidden');
+    saveBtn.classList.add('hidden');
+    document.getElementById('dev-snmp-id').value = '';
+    document.getElementById('dev-snmp-ip').value = '';
+    return;
+  }
+  document.getElementById('dev-snmp-id').value = dev.device_id;
+  document.getElementById('dev-snmp-ip').value = dev.ip;
+  document.getElementById('dev-snmp-hostname').value = dev.hostname || '';
+  document.getElementById('dev-snmp-vendor').value = dev.vendor || 'Auto-Discovered';
+  document.getElementById('dev-snmp-site').value = dev.site || 'Auto-Discovered Site';
+  document.getElementById('dev-snmp-community').value = '';
+  document.getElementById('dev-snmp-port').value = dev.snmp_port || 161;
+  fieldsWrap.classList.remove('hidden');
+  saveBtn.classList.remove('hidden');
+  document.getElementById('dev-snmp-community').focus();
 }
 
 function closeDeviceSnmpModal() {

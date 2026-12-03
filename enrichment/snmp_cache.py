@@ -83,6 +83,7 @@ class SNMPTelemetryCache:
                 "flow_protocol": "NetFlow / IPFIX",
                 "sampling_rate": 1000,
                 "status": "ONLINE",
+                "auto_discovered": True,
                 "snmp_community": self.default_snmp_community,
                 "snmp_version": "v2c",
                 "snmp_port": 161,
