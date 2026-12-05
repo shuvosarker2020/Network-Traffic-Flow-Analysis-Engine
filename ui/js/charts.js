@@ -119,11 +119,20 @@ function updateThroughputChart(timeseriesData) {
 
 function updateAppPieChart(apps) {
   if (!chartAppPie) return;
-  const data = apps.map(a => ({ name: a.application, value: a.bytes }));
+  const data = (apps || []).filter(a => Number(a.bytes || 0) > 0).map(a => ({ name: a.application, value: a.bytes }));
+  if (!data.length) {
+    chartAppPie.setOption({
+      ...darkTheme,
+      graphic: [{ type: 'text', left: 'center', top: 'middle', style: { text: 'No application data in window', fill: '#64748b', fontSize: 12 } }],
+      series: []
+    }, true);
+    return;
+  }
   const colors = ['#06b6d4', '#3b82f6', '#8b5cf6', '#ec4899', '#f59e0b', '#10b981', '#64748b'];
 
   const option = {
     ...darkTheme,
+    graphic: [],
     tooltip: { trigger: 'item', formatter: '{b}: {d}%' },
     series: [{
       name: 'Application',
@@ -136,14 +145,24 @@ function updateAppPieChart(apps) {
       data: data
     }]
   };
-  chartAppPie.setOption(option);
+  chartAppPie.setOption(option, true);
 }
 
 function updateDirectionPieChart(data) {
   if (!chartDirectionPie) return;
+  const clean = (data || []).filter(d => Number(d.value || 0) > 0);
+  if (!clean.length) {
+    chartDirectionPie.setOption({
+      ...darkTheme,
+      graphic: [{ type: 'text', left: 'center', top: 'middle', style: { text: 'No direction data in window', fill: '#64748b', fontSize: 12 } }],
+      series: []
+    }, true);
+    return;
+  }
   const colors = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6'];
   const option = {
     ...darkTheme,
+    graphic: [],
     tooltip: { trigger: 'item', formatter: '{b}: {d}%' },
     series: [{
       name: 'Direction',
@@ -153,10 +172,10 @@ function updateDirectionPieChart(data) {
       itemStyle: { borderRadius: 6, borderColor: '#0f172a', borderWidth: 2 },
       color: colors,
       label: { show: false },
-      data: data
+      data: clean
     }]
   };
-  chartDirectionPie.setOption(option);
+  chartDirectionPie.setOption(option, true);
 }
 
 function updatePeeringRatioChart(categories) {

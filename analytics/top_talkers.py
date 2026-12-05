@@ -10,7 +10,8 @@ class TopTalkersAnalyzer:
         self.storage = storage
 
     def get_overview_kpis(self, minutes: int = 60) -> Dict[str, Any]:
-        """Calculates total bandwidth, packets, active flows, and device counts."""
+        """Calculates total bandwidth, packets, active flows, and device counts using actual active flow span."""
+        max_sec = max(60, minutes * 60)
         sql = f"""
         SELECT 
             COALESCE(SUM(bytes), 0) AS total_bytes,
@@ -18,14 +19,15 @@ class TopTalkersAnalyzer:
             COUNT(*) AS total_flows,
             COUNT(DISTINCT device_id) AS active_devices,
             COUNT(DISTINCT src_ip) AS unique_sources,
-            COUNT(DISTINCT dst_ip) AS unique_destinations
+            COUNT(DISTINCT dst_ip) AS unique_destinations,
+            GREATEST(60.0, LEAST({max_sec}.0, COALESCE(EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp))), {max_sec}.0))) AS span_sec
         FROM raw_flows
         WHERE timestamp >= NOW() - INTERVAL '{minutes} MINUTE';
         """
         rows = self.storage.query(sql)
         res = rows[0] if rows else {}
         total_bytes = res.get("total_bytes", 0)
-        duration_sec = max(1, minutes * 60)
+        duration_sec = max(60.0, float(res.get("span_sec") or max_sec))
         avg_bps = (total_bytes * 8) / duration_sec
         avg_pps = res.get("total_packets", 0) / duration_sec
 
@@ -42,7 +44,15 @@ class TopTalkersAnalyzer:
             "unique_destinations": res.get("unique_destinations", 0)
         }
 
+    def _get_active_span(self, minutes: int) -> float:
+        max_sec = max(60, minutes * 60)
+        rows = self.storage.query(
+            f"SELECT GREATEST(60.0, LEAST({max_sec}.0, COALESCE(EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp))), {max_sec}.0))) AS span_sec FROM raw_flows WHERE timestamp >= NOW() - INTERVAL '{minutes} MINUTE';"
+        )
+        return max(60.0, float((rows[0].get("span_sec") if rows else None) or max_sec))
+
     def get_top_source_ips(self, limit: int = 10, minutes: int = 60) -> List[Dict[str, Any]]:
+        span = self._get_active_span(minutes)
         sql = f"""
         SELECT 
             src_ip, 
@@ -51,7 +61,7 @@ class TopTalkersAnalyzer:
             src_cloud,
             SUM(bytes) AS bytes, 
             SUM(packets) AS packets,
-            ROUND(SUM(bytes) * 8.0 / ({minutes} * 60.0 * 1000000.0), 2) AS mbps,
+            ROUND(SUM(bytes) * 8.0 / ({span} * 1000000.0), 2) AS mbps,
             COUNT(*) AS flow_count
         FROM raw_flows
         WHERE timestamp >= NOW() - INTERVAL '{minutes} MINUTE'
@@ -62,6 +72,7 @@ class TopTalkersAnalyzer:
         return self.storage.query(sql)
 
     def get_top_destination_ips(self, limit: int = 10, minutes: int = 60) -> List[Dict[str, Any]]:
+        span = self._get_active_span(minutes)
         sql = f"""
         SELECT 
             dst_ip, 
@@ -70,7 +81,7 @@ class TopTalkersAnalyzer:
             dst_cloud,
             SUM(bytes) AS bytes, 
             SUM(packets) AS packets,
-            ROUND(SUM(bytes) * 8.0 / ({minutes} * 60.0 * 1000000.0), 2) AS mbps,
+            ROUND(SUM(bytes) * 8.0 / ({span} * 1000000.0), 2) AS mbps,
             COUNT(*) AS flow_count
         FROM raw_flows
         WHERE timestamp >= NOW() - INTERVAL '{minutes} MINUTE'
@@ -82,6 +93,7 @@ class TopTalkersAnalyzer:
 
     def get_top_conversations(self, limit: int = 15, minutes: int = 60) -> List[Dict[str, Any]]:
         """Source to Destination conversation matrix."""
+        span = self._get_active_span(minutes)
         sql = f"""
         SELECT 
             src_ip,
@@ -94,7 +106,7 @@ class TopTalkersAnalyzer:
             flow_direction,
             SUM(bytes) AS bytes,
             SUM(packets) AS packets,
-            ROUND(SUM(bytes) * 8.0 / ({minutes} * 60.0 * 1000000.0), 2) AS mbps,
+            ROUND(SUM(bytes) * 8.0 / ({span} * 1000000.0), 2) AS mbps,
             COUNT(*) AS flow_count
         FROM raw_flows
         WHERE timestamp >= NOW() - INTERVAL '{minutes} MINUTE'
@@ -105,19 +117,32 @@ class TopTalkersAnalyzer:
         return self.storage.query(sql)
 
     def get_top_applications(self, limit: int = 10, minutes: int = 60) -> List[Dict[str, Any]]:
+        span = self._get_active_span(minutes)
         sql = f"""
         SELECT 
             application,
             app_category,
             SUM(bytes) AS bytes,
             SUM(packets) AS packets,
-            ROUND(SUM(bytes) * 8.0 / ({minutes} * 60.0 * 1000000.0), 2) AS mbps,
+            ROUND(SUM(bytes) * 8.0 / ({span} * 1000000.0), 2) AS mbps,
             COUNT(*) AS flow_count
         FROM raw_flows
         WHERE timestamp >= NOW() - INTERVAL '{minutes} MINUTE'
         GROUP BY application, app_category
         ORDER BY bytes DESC
         LIMIT {limit};
+        """
+        return self.storage.query(sql)
+
+    def get_direction_breakdown(self, minutes: int = 60) -> List[Dict[str, Any]]:
+        sql = f"""
+        SELECT 
+            COALESCE(NULLIF(flow_direction, ''), 'External') AS name,
+            SUM(bytes) AS value
+        FROM raw_flows
+        WHERE timestamp >= NOW() - INTERVAL '{minutes} MINUTE'
+        GROUP BY flow_direction
+        ORDER BY value DESC;
         """
         return self.storage.query(sql)
 

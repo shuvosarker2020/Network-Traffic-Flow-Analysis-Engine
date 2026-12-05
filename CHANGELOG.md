@@ -3,6 +3,17 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.5.0] - 2026-12-05
+
+### Added
+- **Local Vendored UI Assets & GZip Compression**: Served Tailwind JS, ECharts, and Leaflet JS/CSS from local `ui/vendor/` and enabled `GZipMiddleware(minimum_size=500)` in `api/main.py`, eliminating external CDN delays on new browser opens.
+- **Selectable `/24`, `/32`, and `/16` Prefix Granularity**: Changed Pattern Studio Sankey & multi-view prefix grouping default from `/16` to **`/24`**, and added a **`Graph Prefix Granularity`** selector (`/24 Subnet`, `/32 Exact Host IP`, `/16 Supernet`) in `ui/index.html` and `analytics/pattern_engine.py`.
+- **Real Traffic Direction Breakdown Endpoint (`GET /api/v1/directions`)**: Replaced hardcoded synthetic direction percentages in `loadOverview()` with live SQL aggregation from `raw_flows`.
+
+### Fixed
+- **Active Flow Span in `TopTalkersAnalyzer`**: Updated `get_overview_kpis()`, `get_top_source_ips()`, `get_top_destination_ips()`, `get_top_conversations()`, and `get_top_applications()` to compute throughput over the actual active flow span (`GREATEST(60, span_sec)`) instead of diluting over the full query window.
+- **Clean Empty-State Pie Charts**: `updateAppPieChart()` and `updateDirectionPieChart()` now display a clean empty-state label instead of a blank grey ring when no flows exist in the window, and fixed `active_devices || 0` KPI fallback.
+
 ## [2.4.1] - 2026-12-03
 
 ### Fixed

@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 
@@ -200,6 +201,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(GZipMiddleware, minimum_size=500)
 
 # ---------------- API ENDPOINTS ----------------
 
@@ -301,6 +303,10 @@ def get_conversations(limit: int = 15, minutes: int = 60):
 @app.get("/api/v1/applications")
 def get_applications(limit: int = 10, minutes: int = 60):
     return top_talkers.get_top_applications(limit=limit, minutes=minutes)
+
+@app.get("/api/v1/directions")
+def get_directions(minutes: int = 60):
+    return top_talkers.get_direction_breakdown(minutes=minutes)
 
 @app.get("/api/v1/peering/matrix")
 def get_peering_matrix(limit: int = 20, minutes: int = 60):

@@ -1002,6 +1002,16 @@ class TrafficPatternEngine:
         total_mbps = round((total_bytes_exact * 8.0) / (actual_span * 1_000_000.0), 2)
         total_pps = int(round(total_packets_exact / actual_span))
 
+        # Determine prefix aggregation mask (/24 default, /32 host, or /16 supernet)
+        req_mask = int(criteria.get("prefix_mask") or 24)
+        dst_f = str(criteria.get("dst_prefix") or criteria.get("dst_ip") or "").strip()
+        if req_mask == 32 or (dst_f and ("/32" in dst_f or "/" not in dst_f)):
+            dst_prefix_expr = "(dst_ip || '/32')"
+        elif req_mask == 16:
+            dst_prefix_expr = "(split_part(dst_ip, '.', 1) || '.' || split_part(dst_ip, '.', 2) || '.0.0/16')"
+        else:
+            dst_prefix_expr = "(split_part(dst_ip, '.', 1) || '.' || split_part(dst_ip, '.', 2) || '.' || split_part(dst_ip, '.', 3) || '.0/24')"
+
         # 1. Detailed multi-stage breakdown including Router & Interface
         sql_flows = f"""
         SELECT 
@@ -1011,7 +1021,7 @@ class TrafficPatternEngine:
             COALESCE(NULLIF(src_as_name, ''), 'AS' || src_as::VARCHAR, 'Internal Network') AS src_entity,
             COALESCE(NULLIF(site, ''), 'Core Backbone') AS site_entity,
             COALESCE(NULLIF(device_name, ''), device_id) AS device_entity,
-            (split_part(dst_ip, '.', 1) || '.' || split_part(dst_ip, '.', 2) || '.0.0/16') AS dst_prefix,
+            {dst_prefix_expr} AS dst_prefix,
             application,
             flow_direction,
             SUM(bytes) AS bytes,

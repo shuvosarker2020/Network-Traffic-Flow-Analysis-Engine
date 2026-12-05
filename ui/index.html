@@ -4,15 +4,15 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>AegisFlow | Carrier-Grade Flow Intelligence & DDoS Defense</title>
-  <!-- Tailwind CSS -->
-  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Tailwind CSS (Local Air-Gap Vendor) -->
+  <script src="/vendor/tailwind.js"></script>
   <!-- FontAwesome -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-  <!-- ECharts -->
-  <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
-  <!-- Leaflet Map -->
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <!-- ECharts (Local Air-Gap Vendor) -->
+  <script src="/vendor/echarts.min.js"></script>
+  <!-- Leaflet Map (Local Air-Gap Vendor) -->
+  <link rel="stylesheet" href="/vendor/leaflet.css" />
+  <script src="/vendor/leaflet.js"></script>
   <!-- PWA & Mobile Web App Meta -->
   <link rel="manifest" href="/static/manifest.json">
   <meta name="theme-color" content="#080c14">
@@ -481,7 +481,15 @@
             </div>
             <div>
               <label class="block text-slate-400 font-semibold mb-1">Destination IP or CIDR Prefix</label>
-              <input type="text" id="pat-dst-prefix" placeholder="e.g. 8.8.8.0/24 or 1.1.1.1" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
+              <input type="text" id="pat-dst-prefix" placeholder="e.g. 8.8.8.0/24 or 1.1.1.1/32" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
+            </div>
+            <div>
+              <label class="block text-slate-400 font-semibold mb-1">Graph Prefix Granularity</label>
+              <select id="pat-prefix-mask" onchange="executePatternQuery()" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
+                <option value="24" selected>/24 Subnet (Default)</option>
+                <option value="32">/32 Exact Host IP</option>
+                <option value="16">/16 Supernet</option>
+              </select>
             </div>
             <div>
               <label class="block text-slate-400 font-semibold mb-1">Exporter Device / Router</label>

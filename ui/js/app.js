@@ -115,27 +115,22 @@ function refreshCurrentTab() {
 
 async function loadOverview() {
   try {
-    const [kpiRes, tsRes, appsRes] = await Promise.all([
+    const [kpiRes, tsRes, appsRes, dirRes] = await Promise.all([
       fetch('/api/v1/overview?minutes=60'),
       fetch('/api/v1/throughput-timeseries?minutes=60'),
-      fetch('/api/v1/applications?limit=6&minutes=60')
+      fetch('/api/v1/applications?limit=6&minutes=60'),
+      fetch('/api/v1/directions?minutes=60')
     ]);
 
     const kpi = await kpiRes.json();
     const timeseries = await tsRes.json();
     const apps = await appsRes.json();
+    const dirs = await dirRes.json();
 
     updateKpis(kpi);
     updateThroughputChart(timeseries);
     updateAppPieChart(apps);
-
-    // Direction breakdown synthetic/cached
-    updateDirectionPieChart([
-      { name: 'North-South Outbound', value: 55 },
-      { name: 'North-South Inbound', value: 25 },
-      { name: 'East-West Internal', value: 15 },
-      { name: 'External Transit', value: 5 }
-    ]);
+    updateDirectionPieChart(dirs);
   } catch (e) {
     console.error('Failed to load overview:', e);
   }
@@ -147,7 +142,7 @@ function updateKpis(kpi) {
   document.getElementById('kpi-mbps').innerText = `${gbps} Gbps`;
   document.getElementById('kpi-pps').innerText = `${Math.round((kpi.avg_pps || 0) / 1000)} kpps`;
   document.getElementById('kpi-flows').innerText = (kpi.total_flows || 0).toLocaleString();
-  document.getElementById('kpi-devices').innerText = (kpi.active_devices || 1000).toLocaleString();
+  document.getElementById('kpi-devices').innerText = (kpi.active_devices || 0).toLocaleString();
 }
 
 async function loadTopTalkers() {
@@ -1337,6 +1332,7 @@ async function executePatternQuery() {
     dst_country: document.getElementById('pat-dst-country').value || null,
     src_prefix: document.getElementById('pat-src-prefix').value || null,
     dst_prefix: document.getElementById('pat-dst-prefix').value || null,
+    prefix_mask: parseInt(document.getElementById('pat-prefix-mask')?.value || '24', 10),
     in_if_name: document.getElementById('pat-in-if').value || null,
     device_id: document.getElementById('pat-device').value || null,
     device_name: document.getElementById('pat-device-name')?.value.trim() || null,
@@ -1432,6 +1428,7 @@ function resetPatternFilterFields() {
   document.getElementById('pat-dst-country').value = '';
   document.getElementById('pat-src-prefix').value = '';
   document.getElementById('pat-dst-prefix').value = '';
+  if (document.getElementById('pat-prefix-mask')) document.getElementById('pat-prefix-mask').value = '24';
   document.getElementById('pat-in-if').value = '';
   document.getElementById('pat-device').value = '';
   if (document.getElementById('pat-device-name')) document.getElementById('pat-device-name').value = '';
