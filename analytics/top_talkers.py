@@ -2,12 +2,14 @@
 Top Talkers, Conversations & Application Analytics for AegisFlow
 """
 
+import time
 from typing import List, Dict, Any, Optional
 from storage.engine import BaseStorageEngine
 
 class TopTalkersAnalyzer:
     def __init__(self, storage: BaseStorageEngine):
         self.storage = storage
+        self._span_cache: Dict[int, tuple] = {}
 
     def get_overview_kpis(self, minutes: int = 60) -> Dict[str, Any]:
         """Calculates total bandwidth, packets, active flows, and device counts using actual active flow span."""
@@ -45,11 +47,17 @@ class TopTalkersAnalyzer:
         }
 
     def _get_active_span(self, minutes: int) -> float:
+        now = time.time()
+        cached = self._span_cache.get(minutes)
+        if cached and (now - cached[0]) < 5.0:
+            return cached[1]
         max_sec = max(60, minutes * 60)
         rows = self.storage.query(
             f"SELECT GREATEST(60.0, LEAST({max_sec}.0, COALESCE(EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp))), {max_sec}.0))) AS span_sec FROM raw_flows WHERE timestamp >= NOW() - INTERVAL '{minutes} MINUTE';"
         )
-        return max(60.0, float((rows[0].get("span_sec") if rows else None) or max_sec))
+        span = max(60.0, float((rows[0].get("span_sec") if rows else None) or max_sec))
+        self._span_cache[minutes] = (now, span)
+        return span
 
     def get_top_source_ips(self, limit: int = 10, minutes: int = 60) -> List[Dict[str, Any]]:
         span = self._get_active_span(minutes)

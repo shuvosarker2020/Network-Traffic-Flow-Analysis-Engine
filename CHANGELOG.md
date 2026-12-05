@@ -3,6 +3,17 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.5.1] - 2026-12-06
+
+### Added
+- **Working / Complete Query Status Indicator**: Added live status indicator (`#query-status-pill` in top bar, `#pat-query-status` and `#btn-pat-filter` spinner in Pattern Studio) displaying `Working...` during queries and `✓ Complete (X.XXs)` when finished.
+- **Laptop Sleep/Lock Session Auto-Recovery**: Added `visibilitychange` listener and `fetchWithTimeout` (`AbortController`) in `ui/js/app.js` so unlocking a laptop automatically reconnects the WebSocket and refreshes the active tab without hanging on `"Loading..."`.
+
+### Performance
+- **Concurrent DuckDB Read Cursors (`_ReadWriteLock`)**: Replaced single global lock in `storage/duckdb_driver.py` with a multi-reader / exclusive-writer lock using `con.cursor()`, allowing dashboard queries to execute in parallel instead of queuing.
+- **Fast Cached `/api/v1/pattern/options` & Span Cache**: Served devices/interfaces directly from `snmp_cache` (0ms), bounded `SELECT DISTINCT` queries to 60 minutes with a 30s cache, and added a 5s span cache in `TopTalkersAnalyzer`.
+- **Non-blocking FontAwesome & PWA Cache Bump**: Made FontAwesome CSS non-blocking in `ui/index.html` and bumped `ui/sw.js` to `aegisflow-pwa-v3`.
+
 ## [2.5.0] - 2026-12-05
 
 ### Added

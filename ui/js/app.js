@@ -6,6 +6,82 @@ let currentTab = 'overview';
 let leafletMap = null;
 let leafletFlowLayer = null;
 let ws = null;
+let lastHiddenAt = 0;
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 20000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function setQueryStatus(state, message = '', elapsedSec = null) {
+  const pill = document.getElementById('query-status-pill');
+  const patStatus = document.getElementById('pat-query-status');
+  const filterBtn = document.getElementById('btn-pat-filter');
+
+  if (state === 'working') {
+    const html = `<i class="fa-solid fa-spinner fa-spin text-cyan-400"></i><span class="text-cyan-300">${message || 'Working...'}</span>`;
+    if (pill) {
+      pill.className = 'px-2.5 py-1 rounded-lg bg-cyan-950/60 border border-cyan-500/40 text-xs font-mono flex items-center space-x-1.5';
+      pill.innerHTML = html;
+    }
+    if (patStatus) {
+      patStatus.className = 'mt-1.5 text-[11px] font-mono flex items-center space-x-1.5';
+      patStatus.innerHTML = html;
+    }
+    if (filterBtn) {
+      filterBtn.disabled = true;
+      filterBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>Working...</span>';
+    }
+  } else if (state === 'complete') {
+    const timeStr = elapsedSec !== null ? ` (${elapsedSec.toFixed(2)}s)` : '';
+    const html = `<i class="fa-solid fa-circle-check text-emerald-400"></i><span class="text-emerald-300">${message || 'Complete'}${timeStr}</span>`;
+    if (pill) {
+      pill.className = 'px-2.5 py-1 rounded-lg bg-emerald-950/50 border border-emerald-500/40 text-xs font-mono flex items-center space-x-1.5';
+      pill.innerHTML = html;
+    }
+    if (patStatus) {
+      patStatus.className = 'mt-1.5 text-[11px] font-mono flex items-center space-x-1.5';
+      patStatus.innerHTML = html;
+    }
+    if (filterBtn) {
+      filterBtn.disabled = false;
+      filterBtn.innerHTML = '<i class="fa-solid fa-magnifying-glass-chart"></i><span>Filter</span>';
+    }
+  } else if (state === 'error') {
+    const html = `<i class="fa-solid fa-triangle-exclamation text-rose-400"></i><span class="text-rose-300">${message || 'Query failed or timed out'}</span>`;
+    if (pill) {
+      pill.className = 'px-2.5 py-1 rounded-lg bg-rose-950/50 border border-rose-500/40 text-xs font-mono flex items-center space-x-1.5';
+      pill.innerHTML = html;
+    }
+    if (patStatus) {
+      patStatus.className = 'mt-1.5 text-[11px] font-mono flex items-center space-x-1.5';
+      patStatus.innerHTML = html;
+    }
+    if (filterBtn) {
+      filterBtn.disabled = false;
+      filterBtn.innerHTML = '<i class="fa-solid fa-magnifying-glass-chart"></i><span>Filter</span>';
+    }
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    lastHiddenAt = Date.now();
+  } else if (document.visibilityState === 'visible') {
+    // Reconnect WebSocket if dropped while laptop was locked/asleep
+    if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+      initWebSocket();
+    }
+    if (lastHiddenAt && (Date.now() - lastHiddenAt) > 10000) {
+      refreshCurrentTab();
+    }
+  }
+});
 
 document.addEventListener('DOMContentLoaded', () => {
   initCharts();
@@ -15,10 +91,12 @@ document.addEventListener('DOMContentLoaded', () => {
   pollAttackStatus();
   registerPWA();
 
-  // Auto-refresh data every 10 seconds
+  // Auto-refresh live tabs every 15 seconds only when browser tab is visible
   setInterval(() => {
-    refreshCurrentTab();
-  }, 10000);
+    if (document.visibilityState === 'visible' && currentTab !== 'pattern') {
+      refreshCurrentTab();
+    }
+  }, 15000);
 });
 
 function registerPWA() {
@@ -268,6 +346,8 @@ function filterInterfacesByStatus(status) {
 }
 
 async function loadInterfaces() {
+  const t0 = performance.now();
+  setQueryStatus('working', 'Loading interface utilization...');
   try {
     const devFilter = document.getElementById('if-filter-hostname')?.value.trim() || '';
     const descFilter = document.getElementById('if-filter-desc')?.value.trim() || '';
@@ -277,8 +357,8 @@ async function loadInterfaces() {
     if (currentIfStatusFilter) params.set('status', currentIfStatusFilter);
 
     const [utilRes, siteRes] = await Promise.all([
-      fetch(`/api/v1/interfaces/utilization?${params.toString()}`),
-      fetch('/api/v1/site-to-site?minutes=60')
+      fetchWithTimeout(`/api/v1/interfaces/utilization?${params.toString()}`),
+      fetchWithTimeout('/api/v1/site-to-site?minutes=60')
     ]);
 
     const utils = await utilRes.json();
@@ -331,9 +411,13 @@ async function loadInterfaces() {
         </tr>
       `;
     }).join('') || '<tr><td colspan="10" class="py-4 text-center text-slate-500">No interface flows</td></tr>';
+    setQueryStatus('complete', 'Interfaces loaded', (performance.now() - t0) / 1000);
 
   } catch (e) {
     console.error('Failed to load interfaces:', e);
+    setQueryStatus('error', 'Interface query failed / timed out');
+    const tbody = document.getElementById('table-interface-util');
+    if (tbody) tbody.innerHTML = '<tr><td colspan="10" class="py-6 text-center text-rose-400">Query failed or timed out. Click Refresh or Apply Filter to retry.</td></tr>';
   }
 }
 
@@ -1320,6 +1404,8 @@ function clearPatternDatePreset(resetDropdown = true) {
 }
 
 async function executePatternQuery() {
+  const t0 = performance.now();
+  setQueryStatus('working', 'Working... Analyzing flow pattern');
   const startDt = document.getElementById('pat-start-datetime')?.value;
   const endDt = document.getElementById('pat-end-datetime')?.value;
   const timeVal = document.getElementById('pat-time')?.value;
@@ -1350,16 +1436,16 @@ async function executePatternQuery() {
 
   try {
     const [queryRes, multiRes] = await Promise.all([
-      fetch('/api/v1/pattern/query', {
+      fetchWithTimeout('/api/v1/pattern/query', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(reqBody)
-      }),
-      fetch('/api/v1/pattern/multiview', {
+      }, 25000),
+      fetchWithTimeout('/api/v1/pattern/multiview', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(reqBody)
-      })
+      }, 25000)
     ]);
 
     const data = await queryRes.json();
@@ -1414,9 +1500,11 @@ async function executePatternQuery() {
         </tr>
       `).join('') || '<tr><td colspan="6" class="py-4 text-center text-slate-500">No matching flows for current criteria</td></tr>';
     }
+    setQueryStatus('complete', 'Pattern analysis complete', (performance.now() - t0) / 1000);
 
   } catch (e) {
     console.error('Pattern query failed:', e);
+    setQueryStatus('error', 'Pattern query failed or timed out');
     showToast('Failed to execute pattern query', 'error');
   }
 }

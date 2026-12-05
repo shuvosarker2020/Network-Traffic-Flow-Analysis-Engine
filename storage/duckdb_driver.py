@@ -5,12 +5,55 @@ High-throughput vectorized analytical engine capable of processing millions of f
 
 import duckdb
 import os
+import time
 import threading
 import logging
+from contextlib import contextmanager
 from typing import List, Dict, Any, Optional
 from storage.engine import BaseStorageEngine
 
 logger = logging.getLogger("AegisFlow.Storage.DuckDB")
+
+
+class _ReadWriteLock:
+    """Allows multiple concurrent DuckDB read cursors while keeping writes exclusive."""
+    def __init__(self):
+        self._cond = threading.Condition(threading.Lock())
+        self._readers = 0
+        self._writers_waiting = 0
+        self._writing = False
+
+    @contextmanager
+    def read_lock(self):
+        with self._cond:
+            while self._writing or self._writers_waiting > 0:
+                self._cond.wait()
+            self._readers += 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._readers -= 1
+                if self._readers == 0:
+                    self._cond.notify_all()
+
+    @contextmanager
+    def write_lock(self):
+        with self._cond:
+            self._writers_waiting += 1
+            try:
+                while self._writing or self._readers > 0:
+                    self._cond.wait()
+                self._writing = True
+            finally:
+                self._writers_waiting -= 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._writing = False
+                self._cond.notify_all()
+
 
 class DuckDBStorageEngine(BaseStorageEngine):
     def __init__(self, db_path: str = "data/aegisflow.duckdb", threads: int = 4, read_only: bool = False):
@@ -18,6 +61,7 @@ class DuckDBStorageEngine(BaseStorageEngine):
         self.read_only = read_only
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
         self.lock = threading.Lock()
+        self._rwlock = _ReadWriteLock()
         
         # Connect to DuckDB database
         self.con = duckdb.connect(database=self.db_path, read_only=read_only)
@@ -219,7 +263,7 @@ class DuckDBStorageEngine(BaseStorageEngine):
                 int(r.get("sampling_rate", 1))
             ))
 
-        with self.lock:
+        with self._rwlock.write_lock():
             try:
                 placeholders = ", ".join(["?"] * len(cols))
                 col_names = ", ".join(cols)
@@ -251,7 +295,7 @@ class DuckDBStorageEngine(BaseStorageEngine):
                 float(r.get("snmp_in_util_pct", 0.0)),
                 float(r.get("snmp_out_util_pct", 0.0)),
             ))
-        with self.lock:
+        with self._rwlock.write_lock():
             try:
                 self.con.executemany(
                     "INSERT INTO interface_snmp_history (timestamp, device_id, device_ip, if_index, if_name, if_alias, speed_bps, in_mbps, out_mbps, in_util_pct, out_util_pct) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -263,18 +307,26 @@ class DuckDBStorageEngine(BaseStorageEngine):
                 return 0
 
     def query(self, sql: str, params: Optional[dict] = None) -> List[Dict[str, Any]]:
-        with self.lock:
+        with self._rwlock.read_lock():
+            cur = None
             try:
+                cur = self.con.cursor()
                 if params:
-                    cursor = self.con.execute(sql, params)
+                    cur.execute(sql, params)
                 else:
-                    cursor = self.con.execute(sql)
-                cols = [desc[0] for desc in cursor.description]
-                rows = cursor.fetchall()
+                    cur.execute(sql)
+                cols = [desc[0] for desc in cur.description]
+                rows = cur.fetchall()
                 return [dict(zip(cols, row)) for row in rows]
             except Exception as e:
                 logger.error(f"Query execution error: {e} | SQL: {sql[:200]}")
                 return []
+            finally:
+                if cur is not None:
+                    try:
+                        cur.close()
+                    except Exception:
+                        pass
 
     def insert_alert(self, alert: Dict[str, Any]):
         with self.lock:

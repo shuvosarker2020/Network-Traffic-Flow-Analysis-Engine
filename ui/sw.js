@@ -1,5 +1,5 @@
 // AegisFlow Mobile PWA Service Worker
-const CACHE_NAME = 'aegisflow-pwa-v2';
+const CACHE_NAME = 'aegisflow-pwa-v3';
 const STATIC_ASSETS = [
   '/',
   '/static/manifest.json',

@@ -656,24 +656,42 @@ def get_traffic_pattern_comparison(
     if selected_date: criteria["selected_date"] = selected_date
     return pattern_engine.compare_traffic_patterns(criteria=criteria, compare_mode=mode)
 
+_pattern_options_cache: dict = {"ts": 0.0, "data": None}
+
 @app.get("/api/v1/pattern/options")
 def get_pattern_filter_options():
-    """Provides autocomplete dropdown lists for ASN, devices, interfaces, countries, and apps."""
-    asns_res = storage.query("SELECT DISTINCT dst_as, dst_as_name FROM raw_flows WHERE dst_as != 0 ORDER BY dst_as_name LIMIT 30;")
-    devs_res = storage.query("SELECT DISTINCT device_id, device_name, vendor, site FROM raw_flows LIMIT 50;")
-    ifs_res = storage.query("SELECT DISTINCT in_if_name FROM raw_flows WHERE in_if_name != '' LIMIT 40;")
-    countries_res = storage.query("SELECT DISTINCT dst_country FROM raw_flows WHERE dst_country != 'UN' AND dst_country != 'UNKNOWN' LIMIT 30;")
-    apps_res = storage.query("SELECT DISTINCT application FROM raw_flows LIMIT 30;")
+    """Provides fast cached autocomplete dropdown lists for ASN, devices, interfaces, countries, and apps."""
+    now = time.time()
+    if _pattern_options_cache["data"] is not None and (now - _pattern_options_cache["ts"]) < 30.0:
+        return _pattern_options_cache["data"]
 
-    return {
+    devs_res = [
+        {
+            "device_id": d.get("device_id"),
+            "device_name": d.get("hostname") or d.get("ip"),
+            "vendor": d.get("vendor", "Generic"),
+            "site": d.get("site", "Default"),
+        }
+        for d in list(snmp_cache.devices.values())[:100]
+    ]
+    ifaces = sorted(list({m.get("name") for m in snmp_cache.interfaces.values() if m.get("name")}))[:60]
+
+    asns_res = storage.query("SELECT DISTINCT dst_as, dst_as_name FROM raw_flows WHERE timestamp >= NOW() - INTERVAL '60 MINUTE' AND dst_as != 0 LIMIT 30;")
+    countries_res = storage.query("SELECT DISTINCT dst_country FROM raw_flows WHERE timestamp >= NOW() - INTERVAL '60 MINUTE' AND dst_country NOT IN ('UN', 'UNKNOWN') LIMIT 30;")
+    apps_res = storage.query("SELECT DISTINCT application FROM raw_flows WHERE timestamp >= NOW() - INTERVAL '60 MINUTE' LIMIT 30;")
+
+    result = {
         "asns": [{"as": r["dst_as"], "name": r["dst_as_name"]} for r in asns_res],
         "devices": devs_res,
-        "interfaces": [r["in_if_name"] for r in ifs_res],
+        "interfaces": ifaces,
         "countries": [r["dst_country"] for r in countries_res],
         "applications": [r["application"] for r in apps_res],
         "upstream_providers": sorted(list(set(u["provider_name"] for u in upstream_manager.get_all()))),
         "services": sorted(list(set(u["service_name"] for u in upstream_manager.get_all())))
     }
+    _pattern_options_cache["ts"] = now
+    _pattern_options_cache["data"] = result
+    return result
 
 # ================= AUTOMATED REPORTS & NOTIFICATIONS =================
 

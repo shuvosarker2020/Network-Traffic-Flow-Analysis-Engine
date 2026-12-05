@@ -6,8 +6,8 @@
   <title>AegisFlow | Carrier-Grade Flow Intelligence & DDoS Defense</title>
   <!-- Tailwind CSS (Local Air-Gap Vendor) -->
   <script src="/vendor/tailwind.js"></script>
-  <!-- FontAwesome -->
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <!-- FontAwesome (Non-blocking) -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" media="print" onload="this.media='all'">
   <!-- ECharts (Local Air-Gap Vendor) -->
   <script src="/vendor/echarts.min.js"></script>
   <!-- Leaflet Map (Local Air-Gap Vendor) -->
@@ -100,6 +100,7 @@
         <i class="fa-solid fa-rotate text-cyan-400"></i>
         <span>Refresh</span>
       </button>
+      <div id="query-status-pill" class="hidden px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono flex items-center space-x-1.5"></div>
       <div class="px-2.5 py-1 rounded bg-slate-900 border border-slate-800 text-xs font-mono text-cyan-400">
         <span id="live-clock">--:--:-- UTC</span>
       </div>
@@ -580,11 +581,12 @@
                 <button type="button" onclick="toggleCustomDatePicker()" class="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-semibold" title="Toggle Date Picker">
                   <i class="fa-regular fa-calendar-days text-cyan-400"></i>
                 </button>
-                <button onclick="executePatternQuery()" class="px-4 py-1.5 rounded bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs flex items-center space-x-1 shadow-md shadow-cyan-600/30">
+                <button id="btn-pat-filter" onclick="executePatternQuery()" class="px-4 py-1.5 rounded bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs flex items-center space-x-1 shadow-md shadow-cyan-600/30 transition">
                   <i class="fa-solid fa-magnifying-glass-chart"></i>
                   <span>Filter</span>
                 </button>
               </div>
+              <div id="pat-query-status" class="hidden mt-1.5 text-[11px] font-mono flex items-center space-x-1.5"></div>
             </div>
 
             <!-- Custom Date Range Bar (Collapsible or activated via 'CUSTOM') -->
