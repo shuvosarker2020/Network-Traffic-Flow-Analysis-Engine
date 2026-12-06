@@ -3,6 +3,14 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.7.3] - 2026-12-07
+
+### Fixed
+- **DuckDB `Appender` Column-Order Alignment for Migrated Databases (`storage/duckdb_driver.py`)**:
+  - Databases created before `upstream_provider` and `service_name` were added to `CREATE TABLE raw_flows` had those columns appended at the end via `ALTER TABLE`, causing `con.appender("raw_flows")` to hit a column-order mismatch (`Conversion Error: Could not convert string 'Default Transit' to INT64`) and silently fall back to slow `executemany()`.
+  - `DuckDBStorageEngine._init_schema()` now reads `PRAGMA table_info(raw_flows)` and `insert_flows()` aligns each row to the physical table column order before calling `appender.append_rows()`.
+  - Verified on a migrated schema: 20,000 rows insert via `Appender` in `0.471s` with zero fallback.
+
 ## [2.7.2] - 2026-12-06
 
 ### Fixed

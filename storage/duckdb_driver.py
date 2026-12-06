@@ -74,6 +74,7 @@ class DuckDBStorageEngine(BaseStorageEngine):
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
         self.lock = threading.Lock()
         self._rwlock = _ReadWriteLock()
+        self._raw_flows_cols = None
         
         # Connect to DuckDB database
         self.con = duckdb.connect(database=self.db_path, read_only=read_only)
@@ -202,6 +203,13 @@ class DuckDBStorageEngine(BaseStorageEngine):
             except Exception:
                 pass
 
+            try:
+                self._raw_flows_cols = [
+                    r[1] for r in self.con.execute("PRAGMA table_info(raw_flows)").fetchall()
+                ]
+            except Exception:
+                self._raw_flows_cols = None
+
     def insert_flows(self, records: List[Dict[str, Any]]) -> int:
         if not records:
             return 0
@@ -273,8 +281,17 @@ class DuckDBStorageEngine(BaseStorageEngine):
 
         with self._rwlock.write_lock():
             try:
+                if self._raw_flows_cols and self._raw_flows_cols != cols and len(self._raw_flows_cols) == len(cols):
+                    col_idx = {c: i for i, c in enumerate(cols)}
+                    perm = [col_idx[c] for c in self._raw_flows_cols if c in col_idx]
+                    if len(perm) == len(self._raw_flows_cols):
+                        appender_rows = [[r[i] for i in perm] for r in rows]
+                    else:
+                        appender_rows = [list(r) for r in rows]
+                else:
+                    appender_rows = [list(r) for r in rows]
                 appender = self.con.appender("raw_flows")
-                appender.append_rows([list(r) for r in rows])
+                appender.append_rows(appender_rows)
                 appender.flush()
                 return len(rows)
             except Exception as app_err:
