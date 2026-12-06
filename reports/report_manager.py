@@ -50,10 +50,6 @@ class ReportManager:
             except Exception:
                 self.report_runs = []
 
-        # If no reports exist yet, create default templates
-        if not self.reports:
-            self._init_default_reports()
-
     def _save_data(self):
         try:
             with open(REPORTS_FILE, "w") as f:
@@ -131,6 +127,13 @@ class ReportManager:
             self._save_data()
             return True
         return False
+
+    def delete_all_reports(self) -> int:
+        count = len(self.reports)
+        self.reports.clear()
+        self.report_runs.clear()
+        self._save_data()
+        return count
 
     def execute_report(self, report_id: str, send_notifications: bool = True) -> Dict[str, Any]:
         report = self.get_report(report_id)

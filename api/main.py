@@ -778,6 +778,11 @@ async def create_or_update_report(request: Request):
 def get_report_runs_history(limit: int = 50):
     return report_manager.get_runs_history(limit=limit)
 
+@app.delete("/api/v1/reports")
+def delete_all_reports():
+    removed = report_manager.delete_all_reports()
+    return {"status": "SUCCESS", "removed_count": removed}
+
 @app.get("/api/v1/reports/{report_id}")
 def get_report(report_id: str):
     rep = report_manager.get_report(report_id)

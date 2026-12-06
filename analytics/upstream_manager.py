@@ -208,7 +208,25 @@ class UpstreamManager:
     def __init__(self, config_path: str = CONFIG_FILE):
         self.config_path = config_path
         self.upstreams: Dict[str, Dict[str, Any]] = {}
+        self._if_lookup: Dict[str, Tuple[str, str]] = {}
+        self._asn_lookup: Dict[int, Tuple[str, str]] = {}
         self._load_config()
+
+    def _rebuild_lookup_cache(self):
+        if_map: Dict[str, Tuple[str, str]] = {}
+        asn_map: Dict[int, Tuple[str, str]] = {}
+        for item in self.upstreams.values():
+            if item.get("status") != "ACTIVE":
+                continue
+            pair = (item["provider_name"], item["service_name"])
+            for iface in item.get("associated_interfaces", []):
+                if iface and iface not in if_map:
+                    if_map[iface] = pair
+            for asn in item.get("associated_asns", []):
+                if asn and asn not in asn_map:
+                    asn_map[asn] = pair
+        self._if_lookup = if_map
+        self._asn_lookup = asn_map
 
     def _load_config(self):
         if os.path.exists(self.config_path):
@@ -216,6 +234,7 @@ class UpstreamManager:
                 with open(self.config_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
                     self.upstreams = {item["id"]: item for item in data}
+                self._rebuild_lookup_cache()
                 logger.info(f"Loaded {len(self.upstreams)} upstream configurations from {self.config_path}")
                 return
             except Exception as e:
@@ -229,6 +248,7 @@ class UpstreamManager:
         os.makedirs(os.path.dirname(os.path.abspath(self.config_path)), exist_ok=True)
         with open(self.config_path, "w", encoding="utf-8") as f:
             json.dump(list(self.upstreams.values()), f, indent=2)
+        self._rebuild_lookup_cache()
 
     def get_all(self) -> List[Dict[str, Any]]:
         return list(self.upstreams.values())
@@ -309,23 +329,25 @@ class UpstreamManager:
 
     def match_flow(self, in_if: str, out_if: str, exporter_ip: str, src_as: int, dst_as: int) -> Tuple[str, str]:
         """
-        Fast lookup: maps a flow's interface or ASN to the configured Upstream Provider and Service.
+        O(1) hash lookup: maps a flow's interface or ASN to the configured Upstream Provider and Service.
         Returns: (provider_name, service_name)
         """
-        for item in self.upstreams.values():
-            if item.get("status") != "ACTIVE":
-                continue
-            # Match by interface
-            if in_if and in_if in item.get("associated_interfaces", []):
-                return item["provider_name"], item["service_name"]
-            if out_if and out_if in item.get("associated_interfaces", []):
-                return item["provider_name"], item["service_name"]
-            # Match by ASN
-            if dst_as and dst_as in item.get("associated_asns", []):
-                return item["provider_name"], item["service_name"]
-            if src_as and src_as in item.get("associated_asns", []):
-                return item["provider_name"], item["service_name"]
-
+        if in_if:
+            res = self._if_lookup.get(in_if)
+            if res:
+                return res
+        if out_if:
+            res = self._if_lookup.get(out_if)
+            if res:
+                return res
+        if dst_as:
+            res = self._asn_lookup.get(dst_as)
+            if res:
+                return res
+        if src_as:
+            res = self._asn_lookup.get(src_as)
+            if res:
+                return res
         return "Default Transit", "IPT"
 
     def calculate_utilization(self, storage, window_minutes: int = 5) -> Dict[str, Any]:

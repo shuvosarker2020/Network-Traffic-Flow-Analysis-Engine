@@ -2147,6 +2147,18 @@ async function deleteReport(reportId) {
   }
 }
 
+async function deleteAllReports() {
+  if (!confirm('Are you sure you want to delete ALL scheduled reports and run history?')) return;
+  try {
+    const res = await fetch('/api/v1/reports', { method: 'DELETE' });
+    const data = await res.json();
+    showToast(`Removed ${data.removed_count || 0} scheduled reports`, 'success');
+    loadReports();
+  } catch (e) {
+    showToast('Failed to delete all reports', 'error');
+  }
+}
+
 function openCreateReportModal() {
   document.getElementById('modal-report').classList.remove('hidden');
 }

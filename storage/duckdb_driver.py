@@ -175,13 +175,12 @@ class DuckDBStorageEngine(BaseStorageEngine):
             );
             """)
 
-            # Drop heavy secondary ART indexes that slow down bulk inserts; keep timestamp & interface history indexes
-            for old_idx in ("idx_flows_dev", "idx_flows_src_dst", "idx_flows_as"):
+            # Drop ART indexes on raw_flows so bulk inserts run at maximum columnar speed (DuckDB zonemaps prune timestamp natively)
+            for old_idx in ("idx_flows_ts", "idx_flows_dev", "idx_flows_src_dst", "idx_flows_as"):
                 try:
                     self.con.execute(f"DROP INDEX IF EXISTS {old_idx};")
                 except Exception:
                     pass
-            self.con.execute("CREATE INDEX IF NOT EXISTS idx_flows_ts ON raw_flows(timestamp);")
             self.con.execute("CREATE INDEX IF NOT EXISTS idx_if_hist ON interface_snmp_history(device_id, if_index, timestamp);")
 
             # Schema migration for Upstream Provider & Service

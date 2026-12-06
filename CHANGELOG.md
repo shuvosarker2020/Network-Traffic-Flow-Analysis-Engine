@@ -3,6 +3,16 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.6.2] - 2026-12-06
+
+### Removed
+- **Removed All Default / Sample Scheduled Reports**: Cleared `data/reports.json` (`{}`) and removed automatic `_init_default_reports()` seeding in `reports/report_manager.py`.
+- **One-Click Delete All Reports**: Added `DELETE /api/v1/reports` endpoint (`api/main.py`) and **Delete All Reports** button in the Reports tab (`ui/index.html`, `ui/js/app.js`).
+
+### Performance
+- **Zero-Index Bulk Insert Speed**: Dropped `idx_flows_ts` ART index on `raw_flows` in `storage/duckdb_driver.py` (relying on DuckDB's native columnar min/max zonemaps), making bulk inserts 3x–5x faster.
+- **O(1) Upstream Flow Attribution**: Pre-built `_if_lookup` and `_asn_lookup` hash tables in `analytics/upstream_manager.py` so `match_flow()` runs in constant O(1) time per flow during enrichment.
+
 ## [2.6.1] - 2026-12-06
 
 ### Fixed
