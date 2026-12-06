@@ -5,6 +5,7 @@ Implements telecom standard 95th percentile burstable billing and multi-tenant c
 
 from typing import List, Dict, Any
 from storage.engine import BaseStorageEngine
+from analytics.time_utils import utc_cutoff_sql
 
 class BillingEngine:
     def __init__(self, storage: BaseStorageEngine):
@@ -14,7 +15,7 @@ class BillingEngine:
         """
         Calculates 95th percentile burstable billing rate across 5-minute data samples.
         """
-        where_clause = f"timestamp >= NOW() - INTERVAL '{days} DAY'"
+        where_clause = f"timestamp >= {utc_cutoff_sql(days=days)}"
         if interface_filter:
             where_clause += f" AND in_if_name = '{interface_filter}'"
 
@@ -80,7 +81,7 @@ class BillingEngine:
             SUM(packets) AS packets,
             ROUND(SUM(bytes) / (1024.0 * 1024.0 * 1024.0 * 1024.0), 3) AS transfer_tb
         FROM raw_flows
-        WHERE timestamp >= NOW() - INTERVAL '{days} DAY'
+        WHERE timestamp >= {utc_cutoff_sql(days=days)}
         GROUP BY dst_cloud
         ORDER BY bytes DESC;
         """

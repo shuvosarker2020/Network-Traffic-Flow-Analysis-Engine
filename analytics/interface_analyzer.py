@@ -5,6 +5,7 @@ Interface-Level Utilization & Site-to-Site WAN Analytics for AegisFlow
 from typing import List, Dict, Any
 from storage.engine import BaseStorageEngine
 from enrichment.snmp_cache import snmp_cache
+from analytics.time_utils import utc_cutoff_sql
 
 class InterfaceAnalyzer:
     def __init__(self, storage: BaseStorageEngine):
@@ -22,7 +23,7 @@ class InterfaceAnalyzer:
         Calculates interface-level (IN / OUT) utilization against provisioned bandwidth capacity,
         enriched with SNMP interface descriptions (ifAlias) and true SNMP 64-bit hardware counter rates.
         """
-        where_parts = [f"timestamp >= NOW() - INTERVAL '{minutes} MINUTE'"]
+        where_parts = [f"timestamp >= {utc_cutoff_sql(minutes=minutes)}"]
         if device_name:
             safe_dev = device_name.replace("'", "''").lower()
             where_parts.append(f"LOWER(device_name) LIKE '%{safe_dev}%'")
@@ -212,7 +213,7 @@ class InterfaceAnalyzer:
                 dur = minutes * 60
         else:
             dur = max(60, minutes * 60)
-            time_filter = f"timestamp >= NOW() - INTERVAL '{minutes} MINUTE'"
+            time_filter = f"timestamp >= {utc_cutoff_sql(minutes=minutes)}"
 
         bucket_sec = 60 if dur <= 7200 else (300 if dur <= 86400 else (1800 if dur <= 604800 else 7200))
 
@@ -292,7 +293,7 @@ class InterfaceAnalyzer:
             ROUND(SUM(bytes) * 8.0 / ({minutes} * 60.0 * 1000000.0), 2) AS mbps,
             COUNT(*) AS flow_count
         FROM raw_flows
-        WHERE timestamp >= NOW() - INTERVAL '{minutes} MINUTE'
+        WHERE timestamp >= {utc_cutoff_sql(minutes=minutes)}
         GROUP BY site, dst_cloud
         ORDER BY bytes DESC
         LIMIT 25;
@@ -314,7 +315,7 @@ class InterfaceAnalyzer:
             SUM(bytes) AS bytes,
             COUNT(*) AS flow_count
         FROM raw_flows
-        WHERE timestamp >= NOW() - INTERVAL '{minutes} MINUTE'
+        WHERE timestamp >= {utc_cutoff_sql(minutes=minutes)}
           AND src_lat != 0 AND dst_lat != 0
         GROUP BY src_country, src_city, src_lat, src_lon, dst_country, dst_city, dst_lat, dst_lon
         ORDER BY bytes DESC

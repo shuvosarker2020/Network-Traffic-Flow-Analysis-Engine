@@ -7,6 +7,7 @@ import time
 import uuid
 from typing import List, Dict, Any
 from storage.engine import BaseStorageEngine
+from analytics.time_utils import utc_cutoff_sql
 
 class DDoSDetector:
     def __init__(self, storage: BaseStorageEngine, config: dict):
@@ -33,7 +34,7 @@ class DDoSDetector:
             ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000), 2) AS mbps,
             ROUND(SUM(packets) * 1.0 / {duration_sec}, 0) AS pps
         FROM raw_flows
-        WHERE timestamp >= NOW() - INTERVAL '{window_minutes} MINUTE'
+        WHERE timestamp >= {utc_cutoff_sql(minutes=window_minutes)}
         GROUP BY dst_ip, dst_country, dst_as_name
         HAVING mbps > {self.volumetric_thresh_mbps}
         ORDER BY mbps DESC;
@@ -62,7 +63,7 @@ class DDoSDetector:
             SUM(packets) AS total_packets,
             COUNT(*) AS flow_count
         FROM raw_flows
-        WHERE timestamp >= NOW() - INTERVAL '{window_minutes} MINUTE'
+        WHERE timestamp >= {utc_cutoff_sql(minutes=window_minutes)}
           AND protocol = 6
         GROUP BY dst_ip
         HAVING total_packets > 10000;
@@ -93,7 +94,7 @@ class DDoSDetector:
             SUM(bytes) AS bytes,
             ROUND(SUM(packets) * 1.0 / {duration_sec}, 0) AS pps
         FROM raw_flows
-        WHERE timestamp >= NOW() - INTERVAL '{window_minutes} MINUTE'
+        WHERE timestamp >= {utc_cutoff_sql(minutes=window_minutes)}
           AND protocol = 17
           AND src_port IN (53, 123, 11211, 1900)
         GROUP BY dst_ip, src_port, application
@@ -118,7 +119,7 @@ class DDoSDetector:
             SUM(packets) AS packets,
             ROUND(SUM(packets) * 1.0 / {duration_sec}, 0) AS pps
         FROM raw_flows
-        WHERE timestamp >= NOW() - INTERVAL '{window_minutes} MINUTE'
+        WHERE timestamp >= {utc_cutoff_sql(minutes=window_minutes)}
           AND protocol = 1
         GROUP BY dst_ip
         HAVING pps > {self.icmp_flood_thresh_pps};

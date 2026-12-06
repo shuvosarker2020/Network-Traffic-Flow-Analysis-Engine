@@ -15,6 +15,7 @@ import json
 import time
 import logging
 from typing import List, Dict, Any, Optional, Tuple
+from analytics.time_utils import utc_cutoff_sql
 
 logger = logging.getLogger("AegisFlow.Analytics.UpstreamManager")
 
@@ -381,7 +382,7 @@ class UpstreamManager:
                    SUM(bytes) as total_bytes,
                    SUM(packets) as total_packets
             FROM raw_flows
-            WHERE timestamp >= NOW() - INTERVAL '{window_minutes} MINUTE'
+            WHERE timestamp >= {utc_cutoff_sql(minutes=window_minutes)}
             GROUP BY in_if_name, out_if_name, src_as, dst_as
             """
             rows = storage.query(sql) if hasattr(storage, "query") else []

@@ -5,6 +5,7 @@ Computes autonomous system traffic matrix, peering vs transit distribution, and 
 
 from typing import List, Dict, Any
 from storage.engine import BaseStorageEngine
+from analytics.time_utils import utc_cutoff_sql
 from enrichment.bgp_asn import asn_analyzer
 
 class PeeringAnalyzer:
@@ -25,7 +26,7 @@ class PeeringAnalyzer:
             ROUND(SUM(bytes) * 8.0 / ({minutes} * 60.0 * 1000000.0), 2) AS mbps,
             COUNT(*) AS flow_count
         FROM raw_flows
-        WHERE timestamp >= NOW() - INTERVAL '{minutes} MINUTE'
+        WHERE timestamp >= {utc_cutoff_sql(minutes=minutes)}
         GROUP BY src_as, src_as_name, dst_as, dst_as_name, dst_as_category
         ORDER BY bytes DESC
         LIMIT {limit};
@@ -47,7 +48,7 @@ class PeeringAnalyzer:
             ROUND(SUM(bytes) * 8.0 / ({minutes} * 60.0 * 1000000.0), 2) AS mbps,
             COUNT(*) AS flow_count
         FROM raw_flows
-        WHERE timestamp >= NOW() - INTERVAL '{minutes} MINUTE'
+        WHERE timestamp >= {utc_cutoff_sql(minutes=minutes)}
         GROUP BY dst_as_category
         ORDER BY bytes DESC;
         """

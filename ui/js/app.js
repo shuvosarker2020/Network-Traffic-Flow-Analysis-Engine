@@ -83,13 +83,75 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+const UI_STATE_KEY = 'aegisflow_ui_state_v1';
+const PERSISTED_INPUT_IDS = [
+  'pat-src-as', 'pat-dst-as', 'pat-src-country', 'pat-dst-country',
+  'pat-src-prefix', 'pat-dst-prefix', 'pat-prefix-mask', 'pat-in-if',
+  'pat-device', 'pat-device-name', 'pat-if-desc', 'pat-app', 'pat-dscp',
+  'pat-direction', 'pat-upstream', 'pat-service', 'pat-time',
+  'pat-start-datetime', 'pat-end-datetime',
+  'if-filter-hostname', 'if-filter-desc'
+];
+
+function saveUIState() {
+  try {
+    const inputs = {};
+    PERSISTED_INPUT_IDS.forEach(id => {
+      const el = document.getElementById(id);
+      if (el) inputs[id] = el.value;
+    });
+    const state = {
+      currentTab,
+      currentPatternViewMode: typeof currentPatternViewMode !== 'undefined' ? currentPatternViewMode : 'sankey',
+      currentBarCategory: typeof currentBarCategory !== 'undefined' ? currentBarCategory : 'providers',
+      currentIfStatusFilter: typeof currentIfStatusFilter !== 'undefined' ? currentIfStatusFilter : '',
+      inputs
+    };
+    sessionStorage.setItem(UI_STATE_KEY, JSON.stringify(state));
+  } catch (e) {}
+}
+
+function restoreUIStateInputs() {
+  try {
+    const raw = sessionStorage.getItem(UI_STATE_KEY);
+    if (!raw) return null;
+    const state = JSON.parse(raw);
+    if (state.inputs) {
+      Object.entries(state.inputs).forEach(([id, val]) => {
+        const el = document.getElementById(id);
+        if (el && val !== undefined && val !== null && val !== '') {
+          el.value = val;
+        }
+      });
+    }
+    if (state.currentPatternViewMode && typeof currentPatternViewMode !== 'undefined') {
+      currentPatternViewMode = state.currentPatternViewMode;
+    }
+    if (state.currentBarCategory && typeof currentBarCategory !== 'undefined') {
+      currentBarCategory = state.currentBarCategory;
+    }
+    if (state.currentIfStatusFilter !== undefined && typeof currentIfStatusFilter !== 'undefined') {
+      currentIfStatusFilter = state.currentIfStatusFilter;
+    }
+    return state;
+  } catch (e) {
+    return null;
+  }
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   initCharts();
   initClock();
   initWebSocket();
-  loadOverview();
   pollAttackStatus();
   registerPWA();
+
+  const saved = restoreUIStateInputs();
+  if (saved && saved.currentTab && saved.currentTab !== 'overview') {
+    switchTab(saved.currentTab);
+  } else {
+    loadOverview();
+  }
 
   // Auto-refresh live tabs every 15 seconds only when browser tab is visible
   setInterval(() => {
@@ -150,6 +212,7 @@ function initWebSocket() {
 
 function switchTab(tabId) {
   currentTab = tabId;
+  saveUIState();
 
   // Update nav buttons
   document.querySelectorAll('.nav-btn').forEach(btn => {
@@ -1146,6 +1209,7 @@ async function loadPatternStudio() {
       }
 
       patternOptionsLoaded = true;
+      restoreUIStateInputs();
     } catch (e) {
       console.error('Failed to load pattern options:', e);
     }
@@ -1157,6 +1221,7 @@ async function loadPatternStudio() {
 
 function switchGraphView(viewMode) {
   currentPatternViewMode = viewMode;
+  saveUIState();
   
   const viewBtns = ['sankey', 'bar', 'table', 'area', 'treemap', 'sunburst'];
   viewBtns.forEach(m => {
@@ -1406,6 +1471,7 @@ function clearPatternDatePreset(resetDropdown = true) {
 }
 
 async function executePatternQuery() {
+  saveUIState();
   const t0 = performance.now();
   setQueryStatus('working', 'Working... Analyzing flow pattern');
   const startDt = document.getElementById('pat-start-datetime')?.value;

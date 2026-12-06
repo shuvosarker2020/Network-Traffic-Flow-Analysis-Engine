@@ -13,6 +13,7 @@ import math
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional, Tuple
 from storage.engine import BaseStorageEngine
+from analytics.time_utils import utc_cutoff_sql, utc_now_naive
 
 def cidr_to_int_range(cidr_str: str) -> Optional[tuple[int, int]]:
     """Converts a CIDR like '10.0.0.0/16' or single IP into (start_int, end_int)."""
@@ -116,8 +117,8 @@ class TrafficPatternEngine:
             start_iso = start_dt.isoformat()
             end_iso = end_dt.isoformat()
         elif start_dt and not end_dt:
-            anchor = self._get_db_anchor_time() or datetime.now()
-            end_dt = anchor if anchor > start_dt else datetime.now()
+            anchor = self._get_db_anchor_time() or utc_now_naive()
+            end_dt = anchor if anchor > start_dt else utc_now_naive()
             duration_sec = max(1, int((end_dt - start_dt).total_seconds()))
             start_str = start_dt.strftime("%Y-%m-%d %H:%M:%S")
             end_str = end_dt.strftime("%Y-%m-%d %H:%M:%S")
@@ -135,7 +136,7 @@ class TrafficPatternEngine:
         else:
             duration_sec = max(1, minutes * 60)
             anchor = self._get_db_anchor_time()
-            now = datetime.now()
+            now = utc_now_naive()
             # If historical archive dataset ended in the past, anchor relative window to max_ts
             if anchor and (now - anchor).total_seconds() > 7200:
                 start_dt = anchor - timedelta(minutes=minutes)
@@ -146,7 +147,7 @@ class TrafficPatternEngine:
                 start_iso = start_dt.isoformat()
                 end_iso = end_dt.isoformat()
             else:
-                time_clause = f"timestamp >= NOW() - INTERVAL '{minutes} MINUTE'"
+                time_clause = f"timestamp >= {utc_cutoff_sql(minutes=minutes)}"
                 start_iso = (now - timedelta(minutes=minutes)).isoformat()
                 end_iso = now.isoformat()
 
@@ -463,7 +464,7 @@ class TrafficPatternEngine:
         elif mode in ["CUSTOM", "RANGE"]:
             mode = "CUSTOM"
 
-        anchor = self._get_db_anchor_time() or datetime.now()
+        anchor = self._get_db_anchor_time() or utc_now_naive()
 
         # 1. Determine period boundaries
         if mode == "DAY_TO_DAY":

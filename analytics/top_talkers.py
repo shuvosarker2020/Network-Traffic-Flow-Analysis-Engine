@@ -5,6 +5,7 @@ Top Talkers, Conversations & Application Analytics for AegisFlow
 import time
 from typing import List, Dict, Any, Optional
 from storage.engine import BaseStorageEngine
+from analytics.time_utils import utc_cutoff_sql
 
 class TopTalkersAnalyzer:
     def __init__(self, storage: BaseStorageEngine):
@@ -14,6 +15,7 @@ class TopTalkersAnalyzer:
     def get_overview_kpis(self, minutes: int = 60) -> Dict[str, Any]:
         """Calculates total bandwidth, packets, active flows, and device counts using actual active flow span."""
         max_sec = max(60, minutes * 60)
+        cutoff = utc_cutoff_sql(minutes=minutes)
         sql = f"""
         SELECT 
             COALESCE(SUM(bytes), 0) AS total_bytes,
@@ -24,7 +26,7 @@ class TopTalkersAnalyzer:
             COUNT(DISTINCT dst_ip) AS unique_destinations,
             GREATEST(60.0, LEAST({max_sec}.0, COALESCE(EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp))), {max_sec}.0))) AS span_sec
         FROM raw_flows
-        WHERE timestamp >= NOW() - INTERVAL '{minutes} MINUTE';
+        WHERE timestamp >= {cutoff};
         """
         rows = self.storage.query(sql)
         res = rows[0] if rows else {}
@@ -52,8 +54,9 @@ class TopTalkersAnalyzer:
         if cached and (now - cached[0]) < 5.0:
             return cached[1]
         max_sec = max(60, minutes * 60)
+        cutoff = utc_cutoff_sql(minutes=minutes)
         rows = self.storage.query(
-            f"SELECT GREATEST(60.0, LEAST({max_sec}.0, COALESCE(EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp))), {max_sec}.0))) AS span_sec FROM raw_flows WHERE timestamp >= NOW() - INTERVAL '{minutes} MINUTE';"
+            f"SELECT GREATEST(60.0, LEAST({max_sec}.0, COALESCE(EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp))), {max_sec}.0))) AS span_sec FROM raw_flows WHERE timestamp >= {cutoff};"
         )
         span = max(60.0, float((rows[0].get("span_sec") if rows else None) or max_sec))
         self._span_cache[minutes] = (now, span)
@@ -72,7 +75,7 @@ class TopTalkersAnalyzer:
             ROUND(SUM(bytes) * 8.0 / ({span} * 1000000.0), 2) AS mbps,
             COUNT(*) AS flow_count
         FROM raw_flows
-        WHERE timestamp >= NOW() - INTERVAL '{minutes} MINUTE'
+        WHERE timestamp >= {utc_cutoff_sql(minutes=minutes)}
         GROUP BY src_ip, src_country, src_as_name, src_cloud
         ORDER BY bytes DESC
         LIMIT {limit};
@@ -92,7 +95,7 @@ class TopTalkersAnalyzer:
             ROUND(SUM(bytes) * 8.0 / ({span} * 1000000.0), 2) AS mbps,
             COUNT(*) AS flow_count
         FROM raw_flows
-        WHERE timestamp >= NOW() - INTERVAL '{minutes} MINUTE'
+        WHERE timestamp >= {utc_cutoff_sql(minutes=minutes)}
         GROUP BY dst_ip, dst_country, dst_as_name, dst_cloud
         ORDER BY bytes DESC
         LIMIT {limit};
@@ -117,7 +120,7 @@ class TopTalkersAnalyzer:
             ROUND(SUM(bytes) * 8.0 / ({span} * 1000000.0), 2) AS mbps,
             COUNT(*) AS flow_count
         FROM raw_flows
-        WHERE timestamp >= NOW() - INTERVAL '{minutes} MINUTE'
+        WHERE timestamp >= {utc_cutoff_sql(minutes=minutes)}
         GROUP BY src_ip, src_country, dst_ip, dst_country, application, protocol, dst_port, flow_direction
         ORDER BY bytes DESC
         LIMIT {limit};
@@ -135,7 +138,7 @@ class TopTalkersAnalyzer:
             ROUND(SUM(bytes) * 8.0 / ({span} * 1000000.0), 2) AS mbps,
             COUNT(*) AS flow_count
         FROM raw_flows
-        WHERE timestamp >= NOW() - INTERVAL '{minutes} MINUTE'
+        WHERE timestamp >= {utc_cutoff_sql(minutes=minutes)}
         GROUP BY application, app_category
         ORDER BY bytes DESC
         LIMIT {limit};
@@ -148,7 +151,7 @@ class TopTalkersAnalyzer:
             COALESCE(NULLIF(flow_direction, ''), 'External') AS name,
             SUM(bytes) AS value
         FROM raw_flows
-        WHERE timestamp >= NOW() - INTERVAL '{minutes} MINUTE'
+        WHERE timestamp >= {utc_cutoff_sql(minutes=minutes)}
         GROUP BY flow_direction
         ORDER BY value DESC;
         """
@@ -163,7 +166,7 @@ class TopTalkersAnalyzer:
             SUM(packets) * 1.0 / {interval_sec} AS pps,
             COUNT(*) AS flow_rate
         FROM raw_flows
-        WHERE timestamp >= NOW() - INTERVAL '{minutes} MINUTE'
+        WHERE timestamp >= {utc_cutoff_sql(minutes=minutes)}
         GROUP BY time_point
         ORDER BY time_point ASC;
         """

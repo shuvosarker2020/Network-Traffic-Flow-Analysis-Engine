@@ -7,6 +7,7 @@ import time
 import uuid
 from typing import List, Dict, Any
 from storage.engine import BaseStorageEngine
+from analytics.time_utils import utc_cutoff_sql
 
 class AnomalyDetector:
     def __init__(self, storage: BaseStorageEngine, config: dict):
@@ -27,7 +28,7 @@ class AnomalyDetector:
             COUNT(*) AS total_probes,
             SUM(packets) AS packets
         FROM raw_flows
-        WHERE timestamp >= NOW() - INTERVAL '{window_minutes} MINUTE'
+        WHERE timestamp >= {utc_cutoff_sql(minutes=window_minutes)}
         GROUP BY src_ip, dst_ip, flow_direction
         HAVING unique_ports_probed >= {self.port_scan_thresh}
         ORDER BY unique_ports_probed DESC;
@@ -63,7 +64,7 @@ class AnomalyDetector:
             SUM(packets) AS packets,
             COUNT(*) AS flow_count
         FROM raw_flows
-        WHERE timestamp >= NOW() - INTERVAL '{window_minutes} MINUTE'
+        WHERE timestamp >= {utc_cutoff_sql(minutes=window_minutes)}
           AND flow_direction = 'East-West (Internal)'
           AND dst_port IN (445, 3389, 22, 5985, 135, 7001, 8080)
         GROUP BY src_ip, dst_ip, site

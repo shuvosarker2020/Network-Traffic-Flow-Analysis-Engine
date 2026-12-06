@@ -3,6 +3,16 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.7.0] - 2026-12-06
+
+### Fixed
+- **Timezone & DuckDB Zonemap Pruning Fix (`analytics/time_utils.py`)**:
+  - Replaced `NOW() - INTERVAL '...'` (`TIMESTAMPTZ` in server local time) across all 10 analytics modules and `api/main.py` with `utc_cutoff_sql()`, which emits naive UTC `TIMESTAMP` literals matching `raw_flows.timestamp`.
+  - Eliminates the 6-hour timezone mismatch on `+06:00` servers (where queries previously returned empty data) and restores DuckDB's native row-group min/max zonemap pruning (skipping old row groups in microseconds instead of full-table scans).
+
+### Added
+- **Session State Persistence Across Browser Refresh**: Added `saveUIState()` and `restoreUIStateInputs()` (`sessionStorage`) in `ui/js/app.js` so refreshing the browser (`F5` / `Ctrl+R`) preserves the active tab, Pattern Studio filters, graph view mode, and Interfaces filters.
+
 ## [2.6.2] - 2026-12-06
 
 ### Removed

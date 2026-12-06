@@ -5,6 +5,7 @@ Verifies mission-critical traffic tagging (EF, AF41, CS6) and detects DSCP misma
 
 from typing import List, Dict, Any
 from storage.engine import BaseStorageEngine
+from analytics.time_utils import utc_cutoff_sql
 
 class QoSAnalyzer:
     def __init__(self, storage: BaseStorageEngine):
@@ -22,7 +23,7 @@ class QoSAnalyzer:
             ROUND(SUM(bytes) * 8.0 / ({minutes} * 60.0 * 1000000.0), 2) AS mbps,
             COUNT(*) AS flow_count
         FROM raw_flows
-        WHERE timestamp >= NOW() - INTERVAL '{minutes} MINUTE'
+        WHERE timestamp >= {utc_cutoff_sql(minutes=minutes)}
         GROUP BY dscp, dscp_name, qos_class
         ORDER BY bytes DESC;
         """
@@ -45,7 +46,7 @@ class QoSAnalyzer:
             COUNT(*) as violations_count,
             SUM(bytes) as violation_bytes
         FROM raw_flows
-        WHERE timestamp >= NOW() - INTERVAL '{minutes} MINUTE'
+        WHERE timestamp >= {utc_cutoff_sql(minutes=minutes)}
           AND application IN ('SIP / VoIP', 'RTP Audio/Video', 'BGP')
           AND dscp = 0
         GROUP BY application, dscp_name;

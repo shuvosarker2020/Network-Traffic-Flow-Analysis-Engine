@@ -745,9 +745,11 @@ def get_pattern_filter_options():
     ]
     ifaces = sorted(list({m.get("name") for m in snmp_cache.interfaces.values() if m.get("name")}))[:60]
 
-    asns_res = storage.query("SELECT DISTINCT dst_as, dst_as_name FROM raw_flows WHERE timestamp >= NOW() - INTERVAL '60 MINUTE' AND dst_as != 0 LIMIT 30;")
-    countries_res = storage.query("SELECT DISTINCT dst_country FROM raw_flows WHERE timestamp >= NOW() - INTERVAL '60 MINUTE' AND dst_country NOT IN ('UN', 'UNKNOWN') LIMIT 30;")
-    apps_res = storage.query("SELECT DISTINCT application FROM raw_flows WHERE timestamp >= NOW() - INTERVAL '60 MINUTE' LIMIT 30;")
+    from analytics.time_utils import utc_cutoff_sql
+    cutoff = utc_cutoff_sql(minutes=60)
+    asns_res = storage.query(f"SELECT DISTINCT dst_as, dst_as_name FROM raw_flows WHERE timestamp >= {cutoff} AND dst_as != 0 LIMIT 30;")
+    countries_res = storage.query(f"SELECT DISTINCT dst_country FROM raw_flows WHERE timestamp >= {cutoff} AND dst_country NOT IN ('UN', 'UNKNOWN') LIMIT 30;")
+    apps_res = storage.query(f"SELECT DISTINCT application FROM raw_flows WHERE timestamp >= {cutoff} LIMIT 30;")
 
     result = {
         "asns": [{"as": r["dst_as"], "name": r["dst_as_name"]} for r in asns_res],
