@@ -46,7 +46,7 @@ else:
     config = {}
 
 storage = get_storage_engine(config)
-ingest_queue = asyncio.Queue(maxsize=100000)
+ingest_queue = asyncio.Queue(maxsize=250000)
 listener_mgr = FlowListenerManager(ingest_queue)
 
 top_talkers = TopTalkersAnalyzer(storage)
@@ -71,30 +71,52 @@ async def broadcast_ws(message: dict):
         except Exception:
             connected_websockets.discard(ws)
 
+_ingest_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ingest")
+
 async def ingestion_worker():
-    """Background worker continuously pulling from UDP queue and batch inserting into storage."""
+    """High-throughput worker: drains UDP queue in bursts and offloads enrichment + storage writes."""
+    loop = asyncio.get_running_loop()
     batch = []
-    last_flush = asyncio.get_event_loop().time()
-    flush_interval = max(2.5, float(config.get("storage", {}).get("flush_interval_seconds", 2.5)))
-    batch_size = max(5000, int(config.get("storage", {}).get("batch_size", 5000)))
+    last_flush = loop.time()
+    flush_interval = max(2.0, float(config.get("storage", {}).get("flush_interval_seconds", 2.0)))
+    batch_size = max(20000, int(config.get("storage", {}).get("batch_size", 20000)))
+    pending_write = None
 
     while True:
         try:
-            timeout = max(0.1, flush_interval - (asyncio.get_event_loop().time() - last_flush))
-            try:
-                records = await asyncio.wait_for(ingest_queue.get(), timeout=timeout)
-                batch.extend(records)
-                ingest_queue.task_done()
-            except asyncio.TimeoutError:
-                pass
+            # Wait for at least 1 batch if queue is currently empty
+            if ingest_queue.empty():
+                timeout = max(0.1, flush_interval - (loop.time() - last_flush))
+                try:
+                    records = await asyncio.wait_for(ingest_queue.get(), timeout=timeout)
+                    batch.extend(records)
+                    ingest_queue.task_done()
+                except asyncio.TimeoutError:
+                    pass
 
-            now = loop.time() if (loop := asyncio.get_running_loop()) else 0
-            if len(batch) >= batch_size or (now - last_flush >= flush_interval and batch):
+            # Drain available packets in a tight non-blocking burst up to batch_size
+            while len(batch) < batch_size:
+                try:
+                    records = ingest_queue.get_nowait()
+                    batch.extend(records)
+                    ingest_queue.task_done()
+                except asyncio.QueueEmpty:
+                    break
+
+            now = loop.time()
+            if batch and (len(batch) >= batch_size or (now - last_flush >= flush_interval)):
+                if pending_write is not None and not pending_write.done():
+                    await pending_write
                 to_process = list(batch)
                 batch.clear()
                 last_flush = now
-                await loop.run_in_executor(None, lambda b=to_process: storage.insert_flows(enrich_batch(b)))
+                pending_write = loop.run_in_executor(
+                    _ingest_executor,
+                    lambda b=to_process: storage.insert_flows(enrich_batch(b))
+                )
         except asyncio.CancelledError:
+            if pending_write is not None and not pending_write.done():
+                await pending_write
             break
         except Exception as e:
             logger.error(f"Error in ingestion worker: {e}")
@@ -233,7 +255,12 @@ def _ttl_clear():
 
 @app.get("/api/v1/health")
 def get_system_health():
-    return {"status": "HEALTHY", "service": "AegisFlow", "timestamp": int(time.time())}
+    return {
+        "status": "HEALTHY",
+        "service": "AegisFlow",
+        "timestamp": int(time.time()),
+        "ingest_queue_size": ingest_queue.qsize(),
+    }
 
 @app.post("/api/v1/system/clear-data")
 async def clear_historical_data(request: Request):

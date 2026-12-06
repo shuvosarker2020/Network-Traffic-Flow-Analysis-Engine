@@ -3,6 +3,14 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.6.1] - 2026-12-06
+
+### Fixed
+- **High-Throughput Non-Blocking Flow Ingest Queue (`api/main.py`)**:
+  - Increased `ingest_queue` capacity from `100,000` to `250,000` batches.
+  - Updated `ingestion_worker()` to drain available UDP flow batches in a tight `get_nowait()` burst (up to `20,000` flows per flush) and dispatch enrichment + DuckDB writes to a dedicated `_ingest_executor` without blocking queue draining, preventing `Flow ingest queue is full! Dropping batch.` drops.
+  - Exposed `ingest_queue_size` in `GET /api/v1/health` for live queue monitoring.
+
 ## [2.6.0] - 2026-12-06
 
 ### Performance
