@@ -3,6 +3,13 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.7.1] - 2026-12-06
+
+### Fixed
+- **Naive UTC Timestamp Storage (`storage/duckdb_driver.py`)**:
+  - Added `_to_utc_naive()` for `insert_flows`, `insert_snmp_history`, and `insert_alert` so DuckDB `TIMESTAMP` columns store naive UTC instead of converting timezone-aware `datetime` values to the host OS local timezone (`+06:00`).
+  - Aligns ingested `raw_flows.timestamp` values with `utc_cutoff_sql()` and `utc_now_naive()`, fixing future-shifted chart `Z` labels and relative time-window mismatches.
+
 ## [2.7.0] - 2026-12-06
 
 ### Fixed

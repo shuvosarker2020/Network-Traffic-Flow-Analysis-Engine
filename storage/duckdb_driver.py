@@ -6,11 +6,23 @@ High-throughput vectorized analytical engine capable of processing millions of f
 import duckdb
 import os
 import time
+import datetime
 import threading
 import logging
 from contextlib import contextmanager
 from typing import List, Dict, Any, Optional
 from storage.engine import BaseStorageEngine
+
+
+def _to_utc_naive(ts: Any) -> datetime.datetime:
+    """Convert epoch/datetime values into naive UTC datetimes for DuckDB TIMESTAMP columns."""
+    if isinstance(ts, (int, float)):
+        return datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc).replace(tzinfo=None)
+    if isinstance(ts, datetime.datetime):
+        if ts.tzinfo is not None:
+            return ts.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+        return ts
+    return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
 logger = logging.getLogger("AegisFlow.Storage.DuckDB")
 
@@ -208,14 +220,9 @@ class DuckDBStorageEngine(BaseStorageEngine):
             "packets", "bytes", "duration_ms", "sampling_rate"
         ]
 
-        import datetime
         rows = []
         for r in records:
-            ts = r.get("timestamp")
-            if isinstance(ts, (int, float)):
-                ts = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc)
-            elif ts is None:
-                ts = datetime.datetime.now(datetime.timezone.utc)
+            ts = _to_utc_naive(r.get("timestamp"))
 
             rows.append((
                 ts,
@@ -277,12 +284,9 @@ class DuckDBStorageEngine(BaseStorageEngine):
     def insert_interface_history(self, records: List[Dict[str, Any]]) -> int:
         if not records or self.read_only:
             return 0
-        import datetime
         rows = []
         for r in records:
-            ts = r.get("last_poll_ts") or time.time()
-            if isinstance(ts, (int, float)):
-                ts = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc)
+            ts = _to_utc_naive(r.get("last_poll_ts") or time.time())
             rows.append((
                 ts,
                 r.get("device_id", ""),
@@ -332,10 +336,7 @@ class DuckDBStorageEngine(BaseStorageEngine):
     def insert_alert(self, alert: Dict[str, Any]):
         with self.lock:
             try:
-                import datetime
-                ts = alert.get("timestamp")
-                if isinstance(ts, (int, float)):
-                    ts = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc)
+                ts = _to_utc_naive(alert.get("timestamp"))
                 self.con.execute("""
                 INSERT OR REPLACE INTO alerts 
                 (alert_id, timestamp, category, severity, title, description, target_ip, source_ip, metric_value, threshold, status, mitigation_status)
