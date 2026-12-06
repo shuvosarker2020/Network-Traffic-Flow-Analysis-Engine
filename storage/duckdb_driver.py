@@ -273,13 +273,20 @@ class DuckDBStorageEngine(BaseStorageEngine):
 
         with self._rwlock.write_lock():
             try:
-                placeholders = ", ".join(["?"] * len(cols))
-                col_names = ", ".join(cols)
-                self.con.executemany(f"INSERT INTO raw_flows ({col_names}) VALUES ({placeholders})", rows)
+                appender = self.con.appender("raw_flows")
+                appender.append_rows([list(r) for r in rows])
+                appender.flush()
                 return len(rows)
-            except Exception as e:
-                logger.error(f"Error bulk inserting into DuckDB: {e}")
-                return 0
+            except Exception as app_err:
+                logger.warning(f"DuckDB appender fallback to executemany: {app_err}")
+                try:
+                    placeholders = ", ".join(["?"] * len(cols))
+                    col_names = ", ".join(cols)
+                    self.con.executemany(f"INSERT INTO raw_flows ({col_names}) VALUES ({placeholders})", rows)
+                    return len(rows)
+                except Exception as e:
+                    logger.error(f"Error bulk inserting into DuckDB: {e}")
+                    return 0
 
     def insert_interface_history(self, records: List[Dict[str, Any]]) -> int:
         if not records or self.read_only:

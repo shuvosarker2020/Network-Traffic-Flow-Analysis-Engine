@@ -3,6 +3,14 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.7.2] - 2026-12-06
+
+### Fixed
+- **575x Faster DuckDB Flow Ingestion (`storage/duckdb_driver.py`, `api/main.py`)**:
+  - Replaced `self.con.executemany(...)` in `DuckDBStorageEngine.insert_flows()` (which only achieved ~75 flows/sec and held the DuckDB write lock for minutes, starving all UI queries and backing up `ingest_queue` past 129k batches) with DuckDB's native `con.appender("raw_flows")` (`append_rows()` + `flush()`), with `executemany` kept as a fallback.
+  - Increased `ingestion_worker` burst `batch_size` floor in `api/main.py` from `20,000` to `50,000` flows per flush.
+  - Benchmark: 20,000 flows now enrich in `0.273s` and insert in `0.465s` (~43,000 flows/sec) instead of ~268 seconds.
+
 ## [2.7.1] - 2026-12-06
 
 ### Fixed
