@@ -75,8 +75,8 @@ async def ingestion_worker():
     """Background worker continuously pulling from UDP queue and batch inserting into storage."""
     batch = []
     last_flush = asyncio.get_event_loop().time()
-    flush_interval = config.get("storage", {}).get("flush_interval_seconds", 1.0)
-    batch_size = config.get("storage", {}).get("batch_size", 2000)
+    flush_interval = max(2.5, float(config.get("storage", {}).get("flush_interval_seconds", 2.5)))
+    batch_size = max(5000, int(config.get("storage", {}).get("batch_size", 5000)))
 
     while True:
         try:
@@ -203,6 +203,32 @@ app.add_middleware(
 )
 app.add_middleware(GZipMiddleware, minimum_size=500)
 
+# ---------------- FAST IN-MEMORY TTL RESPONSE CACHE ----------------
+import threading as _threading
+_ttl_lock = _threading.Lock()
+_ttl_cache: dict = {}
+
+def _ttl_get(key: str, ttl_sec: float, fn):
+    now = time.time()
+    with _ttl_lock:
+        entry = _ttl_cache.get(key)
+        if entry is not None and (now - entry[0]) < ttl_sec:
+            return entry[1]
+    val = fn()
+    with _ttl_lock:
+        if len(_ttl_cache) > 128:
+            cutoff = now - 30.0
+            for k in [k for k, v in _ttl_cache.items() if v[0] < cutoff]:
+                _ttl_cache.pop(k, None)
+        _ttl_cache[key] = (now, val)
+    return val
+
+def _ttl_clear():
+    with _ttl_lock:
+        _ttl_cache.clear()
+    _pattern_options_cache["data"] = None
+    _pattern_options_cache["ts"] = 0.0
+
 # ---------------- API ENDPOINTS ----------------
 
 @app.get("/api/v1/health")
@@ -277,44 +303,45 @@ async def clear_historical_data(request: Request):
             pass
         cleared["reports"] = True
 
+    _ttl_clear()
     logger.info(f"Historical data purge executed: {cleared}")
     return {"status": "SUCCESS", "cleared": cleared, "timestamp": int(time.time())}
 
 @app.get("/api/v1/overview")
 def get_overview(minutes: int = Query(60, ge=1, le=1440)):
-    return top_talkers.get_overview_kpis(minutes=minutes)
+    return _ttl_get(f"overview:{minutes}", 5.0, lambda: top_talkers.get_overview_kpis(minutes=minutes))
 
 @app.get("/api/v1/throughput-timeseries")
 def get_timeseries(minutes: int = Query(60, ge=5, le=1440)):
-    return top_talkers.get_throughput_timeseries(minutes=minutes)
+    return _ttl_get(f"ts:{minutes}", 5.0, lambda: top_talkers.get_throughput_timeseries(minutes=minutes))
 
 @app.get("/api/v1/top-talkers/sources")
 def get_top_sources(limit: int = 10, minutes: int = 60):
-    return top_talkers.get_top_source_ips(limit=limit, minutes=minutes)
+    return _ttl_get(f"src:{limit}:{minutes}", 5.0, lambda: top_talkers.get_top_source_ips(limit=limit, minutes=minutes))
 
 @app.get("/api/v1/top-talkers/destinations")
 def get_top_destinations(limit: int = 10, minutes: int = 60):
-    return top_talkers.get_top_destination_ips(limit=limit, minutes=minutes)
+    return _ttl_get(f"dst:{limit}:{minutes}", 5.0, lambda: top_talkers.get_top_destination_ips(limit=limit, minutes=minutes))
 
 @app.get("/api/v1/conversations")
 def get_conversations(limit: int = 15, minutes: int = 60):
-    return top_talkers.get_top_conversations(limit=limit, minutes=minutes)
+    return _ttl_get(f"conv:{limit}:{minutes}", 5.0, lambda: top_talkers.get_top_conversations(limit=limit, minutes=minutes))
 
 @app.get("/api/v1/applications")
 def get_applications(limit: int = 10, minutes: int = 60):
-    return top_talkers.get_top_applications(limit=limit, minutes=minutes)
+    return _ttl_get(f"apps:{limit}:{minutes}", 5.0, lambda: top_talkers.get_top_applications(limit=limit, minutes=minutes))
 
 @app.get("/api/v1/directions")
 def get_directions(minutes: int = 60):
-    return top_talkers.get_direction_breakdown(minutes=minutes)
+    return _ttl_get(f"dirs:{minutes}", 5.0, lambda: top_talkers.get_direction_breakdown(minutes=minutes))
 
 @app.get("/api/v1/peering/matrix")
 def get_peering_matrix(limit: int = 20, minutes: int = 60):
-    return peering_analyzer.get_asn_matrix(limit=limit, minutes=minutes)
+    return _ttl_get(f"peer_mat:{limit}:{minutes}", 8.0, lambda: peering_analyzer.get_asn_matrix(limit=limit, minutes=minutes))
 
 @app.get("/api/v1/peering/summary")
 def get_peering_summary(minutes: int = 60):
-    return peering_analyzer.get_transit_vs_peering_summary(minutes=minutes)
+    return _ttl_get(f"peer_sum:{minutes}", 8.0, lambda: peering_analyzer.get_transit_vs_peering_summary(minutes=minutes))
 
 @app.get("/api/v1/interfaces/utilization")
 def get_interface_utilization(
@@ -324,12 +351,17 @@ def get_interface_utilization(
     if_description: str = None,
     status: str = None,
 ):
-    return interface_analyzer.get_interface_utilization(
-        limit=limit,
-        minutes=minutes,
-        device_name=device_name,
-        if_description=if_description,
-        status_filter=status,
+    key = f"if_util:{limit}:{minutes}:{device_name or ''}:{if_description or ''}:{status or ''}"
+    return _ttl_get(
+        key,
+        5.0,
+        lambda: interface_analyzer.get_interface_utilization(
+            limit=limit,
+            minutes=minutes,
+            device_name=device_name,
+            if_description=if_description,
+            status_filter=status,
+        ),
     )
 
 @app.get("/api/v1/interfaces/history")
@@ -602,20 +634,24 @@ def get_raw_flows(limit: int = 50, src_ip: str = None, dst_ip: str = None, proto
 
 @app.post("/api/v1/pattern/query")
 async def query_traffic_pattern(request: Request):
+    import json as _json
     req = await request.json()
     criteria = dict(req)
     minutes = int(criteria.pop("time_window_minutes", 60) or 60)
+    cache_key = f"pat_q:{minutes}:{_json.dumps(criteria, sort_keys=True)}"
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, lambda: pattern_engine.analyze_pattern(criteria, minutes=minutes))
+    return await loop.run_in_executor(None, lambda: _ttl_get(cache_key, 10.0, lambda: pattern_engine.analyze_pattern(criteria, minutes=minutes)))
 
 @app.post("/api/v1/pattern/multiview")
 async def get_pattern_multiview(request: Request):
+    import json as _json
     req = await request.json()
     criteria = dict(req)
     minutes = int(criteria.pop("time_window_minutes", 60) or 60)
     preset = str(criteria.pop("preset", "DYNAMIC") or "DYNAMIC")
+    cache_key = f"pat_mv:{minutes}:{preset}:{_json.dumps(criteria, sort_keys=True)}"
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, lambda: pattern_engine.get_multiview_flow_data(criteria, minutes=minutes, preset=preset))
+    return await loop.run_in_executor(None, lambda: _ttl_get(cache_key, 10.0, lambda: pattern_engine.get_multiview_flow_data(criteria, minutes=minutes, preset=preset)))
 
 @app.post("/api/v1/pattern/compare")
 async def compare_traffic_patterns_endpoint(request: Request):

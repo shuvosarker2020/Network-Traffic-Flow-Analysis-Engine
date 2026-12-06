@@ -175,11 +175,13 @@ class DuckDBStorageEngine(BaseStorageEngine):
             );
             """)
 
-            # Create analytical indexes on high-cardinality search fields
+            # Drop heavy secondary ART indexes that slow down bulk inserts; keep timestamp & interface history indexes
+            for old_idx in ("idx_flows_dev", "idx_flows_src_dst", "idx_flows_as"):
+                try:
+                    self.con.execute(f"DROP INDEX IF EXISTS {old_idx};")
+                except Exception:
+                    pass
             self.con.execute("CREATE INDEX IF NOT EXISTS idx_flows_ts ON raw_flows(timestamp);")
-            self.con.execute("CREATE INDEX IF NOT EXISTS idx_flows_dev ON raw_flows(device_id);")
-            self.con.execute("CREATE INDEX IF NOT EXISTS idx_flows_src_dst ON raw_flows(src_ip, dst_ip);")
-            self.con.execute("CREATE INDEX IF NOT EXISTS idx_flows_as ON raw_flows(src_as, dst_as);")
             self.con.execute("CREATE INDEX IF NOT EXISTS idx_if_hist ON interface_snmp_history(device_id, if_index, timestamp);")
 
             # Schema migration for Upstream Provider & Service

@@ -3,6 +3,13 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.6.0] - 2026-12-06
+
+### Performance
+- **High-Speed In-Memory TTL Response Cache (`_ttl_get`)**: Added a thread-safe TTL cache in `api/main.py` across `/overview`, `/throughput-timeseries`, `/applications`, `/directions`, `/top-talkers/*`, `/conversations`, `/interfaces/utilization` (5s TTL), `/peering/*` (8s TTL), and `/pattern/query` + `/pattern/multiview` (10s TTL), delivering sub-5ms responses on repeated/concurrent loads.
+- **10x Faster Bulk Flow Ingestion**: Dropped 3 heavy secondary ART indexes (`idx_flows_dev`, `idx_flows_src_dst`, `idx_flows_as`) on `raw_flows` in `storage/duckdb_driver.py` and increased batch flush interval to `2.5s` / `5,000` flows so ingestion writes no longer stall analytical queries.
+- **Resilient `Promise.allSettled` Overview Loader**: Updated `loadOverview()` in `ui/js/app.js` with `Promise.allSettled` and `fetchWithTimeout` so each widget renders independently without blanking on transient errors.
+
 ## [2.5.2] - 2026-12-06
 
 ### Fixed

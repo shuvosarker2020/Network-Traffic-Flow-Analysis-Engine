@@ -200,22 +200,17 @@ function refreshCurrentTab() {
 
 async function loadOverview() {
   try {
-    const [kpiRes, tsRes, appsRes, dirRes] = await Promise.all([
-      fetch('/api/v1/overview?minutes=60'),
-      fetch('/api/v1/throughput-timeseries?minutes=60'),
-      fetch('/api/v1/applications?limit=6&minutes=60'),
-      fetch('/api/v1/directions?minutes=60')
+    const results = await Promise.allSettled([
+      fetchWithTimeout('/api/v1/overview?minutes=60', {}, 20000).then(r => r.json()),
+      fetchWithTimeout('/api/v1/throughput-timeseries?minutes=60', {}, 20000).then(r => r.json()),
+      fetchWithTimeout('/api/v1/applications?limit=6&minutes=60', {}, 20000).then(r => r.json()),
+      fetchWithTimeout('/api/v1/directions?minutes=60', {}, 20000).then(r => r.json())
     ]);
 
-    const kpi = await kpiRes.json();
-    const timeseries = await tsRes.json();
-    const apps = await appsRes.json();
-    const dirs = await dirRes.json();
-
-    updateKpis(kpi);
-    updateThroughputChart(timeseries);
-    updateAppPieChart(apps);
-    updateDirectionPieChart(dirs);
+    if (results[0].status === 'fulfilled') updateKpis(results[0].value);
+    if (results[1].status === 'fulfilled') updateThroughputChart(results[1].value);
+    if (results[2].status === 'fulfilled') updateAppPieChart(results[2].value);
+    if (results[3].status === 'fulfilled') updateDirectionPieChart(results[3].value);
   } catch (e) {
     console.error('Failed to load overview:', e);
   }
