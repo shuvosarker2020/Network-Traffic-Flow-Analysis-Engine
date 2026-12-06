@@ -71,13 +71,24 @@ function initCharts() {
   });
 }
 
+function formatLocalTimeLabel(tp, withDate = false) {
+  if (!tp) return '';
+  const s = String(tp);
+  // If already HH:MM (no date/Z), return as-is
+  if (/^\d{2}:\d{2}$/.test(s)) return s;
+  const iso = (s.includes('T') && !s.endsWith('Z') && !s.includes('+')) ? s + 'Z' : s;
+  const dt = new Date(iso);
+  if (isNaN(dt.getTime())) return s;
+  if (withDate) {
+    return dt.toLocaleString([], { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  }
+  return dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+}
+
 function updateThroughputChart(timeseriesData) {
   if (!chartThroughput) return;
 
-  const times = timeseriesData.map(d => {
-    const dt = new Date(d.time_point);
-    return dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  });
+  const times = timeseriesData.map(d => formatLocalTimeLabel(d.time_point, false));
   const mbpsVals = timeseriesData.map(d => Math.round(d.mbps));
 
   const option = {
@@ -134,14 +145,17 @@ function updateAppPieChart(apps) {
     ...darkTheme,
     graphic: [],
     tooltip: { trigger: 'item', formatter: '{b}: {d}%' },
+    legend: { bottom: 0, textStyle: { color: '#94a3b8', fontSize: 10 }, type: 'scroll' },
     series: [{
       name: 'Application',
       type: 'pie',
-      radius: ['45%', '70%'],
-      avoidLabelOverlap: false,
+      radius: ['36%', '58%'],
+      center: ['50%', '43%'],
+      avoidLabelOverlap: true,
       itemStyle: { borderRadius: 6, borderColor: '#0f172a', borderWidth: 2 },
       color: colors,
-      label: { show: false },
+      label: { show: true, color: '#e2e8f0', fontSize: 11, formatter: '{b}: {d}%' },
+      labelLine: { show: true, length: 10, length2: 8, lineStyle: { color: '#475569' } },
       data: data
     }]
   };
@@ -164,14 +178,17 @@ function updateDirectionPieChart(data) {
     ...darkTheme,
     graphic: [],
     tooltip: { trigger: 'item', formatter: '{b}: {d}%' },
+    legend: { bottom: 0, textStyle: { color: '#94a3b8', fontSize: 10 }, type: 'scroll' },
     series: [{
       name: 'Direction',
       type: 'pie',
-      radius: ['45%', '70%'],
-      avoidLabelOverlap: false,
+      radius: ['36%', '58%'],
+      center: ['50%', '43%'],
+      avoidLabelOverlap: true,
       itemStyle: { borderRadius: 6, borderColor: '#0f172a', borderWidth: 2 },
       color: colors,
-      label: { show: false },
+      label: { show: true, color: '#e2e8f0', fontSize: 11, formatter: '{b}: {d}%' },
+      labelLine: { show: true, length: 10, length2: 8, lineStyle: { color: '#475569' } },
       data: clean
     }]
   };
@@ -653,13 +670,7 @@ function renderAreaTrendChart(timeseriesData) {
   if (!el) return;
   if (!chartPatternTimeseries) chartPatternTimeseries = echarts.init(el);
 
-  const times = timeseriesData.map(d => {
-    if (d.time_point && d.time_point.includes('T')) {
-      const dt = new Date(d.time_point);
-      return dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    }
-    return d.time_point;
-  });
+  const times = timeseriesData.map(d => formatLocalTimeLabel(d.time_point, false));
   const mbpsVals = timeseriesData.map(d => Math.round(d.mbps));
 
   const option = {

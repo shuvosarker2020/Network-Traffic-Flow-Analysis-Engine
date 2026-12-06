@@ -605,7 +605,8 @@ async def query_traffic_pattern(request: Request):
     req = await request.json()
     criteria = dict(req)
     minutes = int(criteria.pop("time_window_minutes", 60) or 60)
-    return pattern_engine.analyze_pattern(criteria, minutes=minutes)
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, lambda: pattern_engine.analyze_pattern(criteria, minutes=minutes))
 
 @app.post("/api/v1/pattern/multiview")
 async def get_pattern_multiview(request: Request):
@@ -613,7 +614,8 @@ async def get_pattern_multiview(request: Request):
     criteria = dict(req)
     minutes = int(criteria.pop("time_window_minutes", 60) or 60)
     preset = str(criteria.pop("preset", "DYNAMIC") or "DYNAMIC")
-    return pattern_engine.get_multiview_flow_data(criteria, minutes=minutes, preset=preset)
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, lambda: pattern_engine.get_multiview_flow_data(criteria, minutes=minutes, preset=preset))
 
 @app.post("/api/v1/pattern/compare")
 async def compare_traffic_patterns_endpoint(request: Request):
@@ -623,11 +625,15 @@ async def compare_traffic_patterns_endpoint(request: Request):
     compare_mode = req.get("compare_mode", "DAY_TO_DAY")
     period_current = req.get("period_current")
     period_baseline = req.get("period_baseline")
-    return pattern_engine.compare_traffic_patterns(
-        criteria=criteria,
-        compare_mode=compare_mode,
-        period_current=period_current,
-        period_baseline=period_baseline
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        None,
+        lambda: pattern_engine.compare_traffic_patterns(
+            criteria=criteria,
+            compare_mode=compare_mode,
+            period_current=period_current,
+            period_baseline=period_baseline
+        )
     )
 
 @app.get("/api/v1/pattern/compare")

@@ -37,19 +37,29 @@ def ip_to_int_sql(col_name: str) -> str:
 class TrafficPatternEngine:
     def __init__(self, storage: BaseStorageEngine):
         self.storage = storage
+        self._anchor_cache = {"ts": 0.0, "val": None}
 
     def _get_db_anchor_time(self) -> Optional[datetime]:
-        """Returns the maximum timestamp in raw_flows to anchor queries in lab/archive datasets."""
+        """Returns the maximum timestamp in raw_flows (cached 15s to avoid repeated full scans)."""
+        import time as _time
+        now = _time.time()
+        if (now - self._anchor_cache["ts"]) < 15.0:
+            return self._anchor_cache["val"]
         try:
             res = self.storage.query("SELECT MAX(timestamp) AS max_ts FROM raw_flows;")
             if res and res[0].get("max_ts"):
                 ts = res[0]["max_ts"]
                 if isinstance(ts, datetime):
-                    return ts
+                    val = ts
                 elif isinstance(ts, str):
-                    return datetime.fromisoformat(ts.replace("Z", "").replace(" ", "T"))
+                    val = datetime.fromisoformat(ts.replace("Z", "").replace(" ", "T"))
+                else:
+                    val = None
+                self._anchor_cache = {"ts": now, "val": val}
+                return val
         except Exception:
             pass
+        self._anchor_cache = {"ts": now, "val": None}
         return None
 
     def parse_time_bounds(self, criteria: Dict[str, Any], default_minutes: int = 60) -> Tuple[str, int, int, str, str]:
@@ -1177,7 +1187,7 @@ class TrafficPatternEngine:
         ts_rows = self.storage.query(sql_timeseries)
         timeseries = []
         for t in ts_rows:
-            tp = t["time_point"].strftime("%H:%M") if hasattr(t["time_point"], "strftime") else str(t["time_point"])
+            tp = t["time_point"].strftime("%Y-%m-%dT%H:%M:%SZ") if hasattr(t["time_point"], "strftime") else str(t["time_point"])
             timeseries.append({
                 "time_point": tp,
                 "mbps": t["mbps"],

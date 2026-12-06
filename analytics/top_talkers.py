@@ -170,6 +170,6 @@ class TopTalkersAnalyzer:
         rows = self.storage.query(sql)
         # Convert timestamp to ISO format string
         for r in rows:
-            if "time_point" in r and hasattr(r["time_point"], "isoformat"):
-                r["time_point"] = r["time_point"].isoformat()
+            if "time_point" in r and hasattr(r["time_point"], "strftime"):
+                r["time_point"] = r["time_point"].strftime("%Y-%m-%dT%H:%M:%SZ")
         return rows

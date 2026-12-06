@@ -246,7 +246,7 @@ class InterfaceAnalyzer:
 
         points = []
         for r in snmp_rows:
-            tp = r["tp"].strftime("%Y-%m-%d %H:%M") if hasattr(r["tp"], "strftime") else str(r["tp"])
+            tp = r["tp"].strftime("%Y-%m-%dT%H:%M:%SZ") if hasattr(r["tp"], "strftime") else str(r["tp"])
             in_m = float(r.get("in_mbps") or 0.0)
             out_m = float(r.get("out_mbps") or 0.0)
             points.append({

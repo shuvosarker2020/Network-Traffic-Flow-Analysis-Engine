@@ -114,10 +114,17 @@ function toggleMobileSidebar() {
 
 function initClock() {
   const clockEl = document.getElementById('live-clock');
-  setInterval(() => {
+  const update = () => {
     const now = new Date();
-    clockEl.innerText = now.toUTCString().split(' ')[4] + ' UTC';
-  }, 1000);
+    const offsetMin = -now.getTimezoneOffset();
+    const sign = offsetMin >= 0 ? '+' : '-';
+    const hrs = Math.floor(Math.abs(offsetMin) / 60);
+    const mins = Math.abs(offsetMin) % 60;
+    const tz = `Local (GMT${sign}${hrs}${mins ? ':' + String(mins).padStart(2, '0') : ''})`;
+    clockEl.innerText = `${now.toLocaleTimeString([], { hour12: false })} ${tz}`;
+  };
+  update();
+  setInterval(update, 1000);
 }
 
 function initWebSocket() {
@@ -1440,12 +1447,12 @@ async function executePatternQuery() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(reqBody)
-      }, 25000),
+      }, 60000),
       fetchWithTimeout('/api/v1/pattern/multiview', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(reqBody)
-      }, 25000)
+      }, 60000)
     ]);
 
     const data = await queryRes.json();
@@ -2925,7 +2932,7 @@ async function fetchAndRenderInterfaceHistory(url) {
       tooltip: { trigger: 'axis', backgroundColor: '#0f172a', borderColor: '#334155', textStyle: { color: '#f8fafc', fontSize: 12 } },
       legend: { data: ['IN Traffic (Mbps)', 'OUT Traffic (Mbps)'], textStyle: { color: '#94a3b8' }, top: 6 },
       grid: { left: 60, right: 25, top: 40, bottom: 30 },
-      xAxis: { type: 'category', data: ts.map(p => p.time_point), axisLabel: { color: '#94a3b8', fontSize: 10 }, axisLine: { lineStyle: { color: '#334155' } } },
+      xAxis: { type: 'category', data: ts.map(p => formatLocalTimeLabel(p.time_point, true)), axisLabel: { color: '#94a3b8', fontSize: 10 }, axisLine: { lineStyle: { color: '#334155' } } },
       yAxis: { type: 'value', name: 'Mbps', nameTextStyle: { color: '#94a3b8' }, axisLabel: { color: '#94a3b8', fontSize: 10 }, splitLine: { lineStyle: { color: '#1e293b' } } },
       series: [
         {

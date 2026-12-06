@@ -3,6 +3,14 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.5.2] - 2026-12-06
+
+### Fixed
+- **Unblocked FastAPI Event Loop on Pattern Queries**: Offloaded `query_traffic_pattern`, `get_pattern_multiview`, and `compare_traffic_patterns_endpoint` in `api/main.py` to `run_in_executor` so heavy analytical queries never freeze the server or cause timeouts.
+- **15s Anchor Timestamp Cache**: Cached `_get_db_anchor_time()` in `analytics/pattern_engine.py` for 15 seconds, eliminating 4 redundant `MAX(timestamp)` full-table scans per filter execution; increased client pattern timeout to 60s.
+- **Application & Direction Labels on Pie Graphs**: Enabled visible slice labels (`{b}: {d}%`) and scrollable legends on **Top Applications & Layer 7 Services** and **Traffic Flow Classification** pie charts in `ui/js/charts.js`.
+- **Local Time Display Everywhere**: Updated header clock (`initClock()`), `TopTalkersAnalyzer`, `TrafficPatternEngine`, `InterfaceAnalyzer.get_interface_history()`, and `formatLocalTimeLabel()` in `ui/js/charts.js` to convert UTC timestamps to the browser's exact Local Time.
+
 ## [2.5.1] - 2026-12-06
 
 ### Added
