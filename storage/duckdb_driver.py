@@ -232,7 +232,7 @@ class DuckDBStorageEngine(BaseStorageEngine):
         for r in records:
             ts = _to_utc_naive(r.get("timestamp"))
 
-            rows.append((
+            rows.append([
                 ts,
                 r.get("device_id", "unknown"),
                 r.get("device_name", ""),
@@ -277,7 +277,7 @@ class DuckDBStorageEngine(BaseStorageEngine):
                 int(r.get("bytes", 0)),
                 int(r.get("duration_ms", 0)),
                 int(r.get("sampling_rate", 1))
-            ))
+            ])
 
         with self._rwlock.write_lock():
             try:
@@ -287,9 +287,9 @@ class DuckDBStorageEngine(BaseStorageEngine):
                     if len(perm) == len(self._raw_flows_cols):
                         appender_rows = [[r[i] for i in perm] for r in rows]
                     else:
-                        appender_rows = [list(r) for r in rows]
+                        appender_rows = rows
                 else:
-                    appender_rows = [list(r) for r in rows]
+                    appender_rows = rows
                 appender = self.con.appender("raw_flows")
                 appender.append_rows(appender_rows)
                 appender.flush()
@@ -311,7 +311,7 @@ class DuckDBStorageEngine(BaseStorageEngine):
         rows = []
         for r in records:
             ts = _to_utc_naive(r.get("last_poll_ts") or time.time())
-            rows.append((
+            rows.append([
                 ts,
                 r.get("device_id", ""),
                 r.get("device_ip", ""),
@@ -323,7 +323,7 @@ class DuckDBStorageEngine(BaseStorageEngine):
                 float(r.get("snmp_out_mbps", 0.0)),
                 float(r.get("snmp_in_util_pct", 0.0)),
                 float(r.get("snmp_out_util_pct", 0.0)),
-            ))
+            ])
         with self._rwlock.write_lock():
             try:
                 self.con.executemany(

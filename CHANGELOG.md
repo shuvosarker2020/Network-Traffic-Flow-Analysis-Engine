@@ -3,6 +3,14 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.7.4] - 2026-12-07
+
+### Fixed
+- **Rate-Limited Queue-Full Log Flood (`collector/listener.py`)**:
+  - Rate-limited `"Flow ingest queue is full!"` warnings in `FlowListenerManager.handle_records()` to once every 10 seconds (with a dropped-batch counter) instead of logging thousands of synchronous lines per second on the asyncio event loop thread.
+- **Ingestion Burst & Allocation Tuning (`api/main.py`, `storage/duckdb_driver.py`)**:
+  - Raised `ingestion_worker` burst `batch_size` floor to `100,000` flows and eliminated redundant tuple-to-list copies in `insert_flows()`.
+
 ## [2.7.3] - 2026-12-07
 
 ### Fixed

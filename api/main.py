@@ -79,7 +79,7 @@ async def ingestion_worker():
     batch = []
     last_flush = loop.time()
     flush_interval = max(2.0, float(config.get("storage", {}).get("flush_interval_seconds", 2.0)))
-    batch_size = max(50000, int(config.get("storage", {}).get("batch_size", 50000)))
+    batch_size = max(100000, int(config.get("storage", {}).get("batch_size", 100000)))
     pending_write = None
 
     while True:

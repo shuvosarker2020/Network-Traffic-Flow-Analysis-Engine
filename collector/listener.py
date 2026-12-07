@@ -5,6 +5,7 @@ Listens concurrently on ports for NetFlow v5, v9, IPFIX, and sFlow.
 
 import asyncio
 import logging
+import time
 from typing import Callable, Optional
 
 from collector.netflow_v5 import parse_netflow_v5
@@ -63,12 +64,21 @@ class FlowListenerManager:
     def __init__(self, queue: asyncio.Queue):
         self.queue = queue
         self.transports = []
+        self._dropped_batches = 0
+        self._last_drop_log = 0.0
 
     def handle_records(self, records: list):
         try:
             self.queue.put_nowait(records)
         except asyncio.QueueFull:
-            logger.warning("Flow ingest queue is full! Dropping batch.")
+            self._dropped_batches += 1
+            now = time.monotonic()
+            if now - self._last_drop_log >= 10.0:
+                logger.warning(
+                    f"Flow ingest queue is full! Dropped {self._dropped_batches} batch(es) in the last 10s."
+                )
+                self._dropped_batches = 0
+                self._last_drop_log = now
 
     async def start_listeners(self, config: dict):
         loop = asyncio.get_running_loop()
