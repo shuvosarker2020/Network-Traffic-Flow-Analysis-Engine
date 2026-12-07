@@ -147,7 +147,8 @@ class TrafficPatternEngine:
                 start_iso = start_dt.isoformat()
                 end_iso = end_dt.isoformat()
             else:
-                time_clause = f"timestamp >= {utc_cutoff_sql(minutes=minutes)}"
+                now_str = (now + timedelta(seconds=2)).strftime("%Y-%m-%d %H:%M:%S")
+                time_clause = f"timestamp >= {utc_cutoff_sql(minutes=minutes)} AND timestamp <= TIMESTAMP '{now_str}'"
                 start_iso = (now - timedelta(minutes=minutes)).isoformat()
                 end_iso = now.isoformat()
 

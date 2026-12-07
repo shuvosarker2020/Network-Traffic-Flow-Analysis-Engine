@@ -3,6 +3,12 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.7.5] - 2026-12-07
+
+### Fixed
+- **Relative Time-Window Upper Bound (`analytics/pattern_engine.py`)**:
+  - Added `AND timestamp <= TIMESTAMP '{now_str}'` (with a `+2s` sub-second margin) to relative Pattern Studio queries (`parse_time_bounds`) so any pre-`v2.7.1` rows stored in `+06:00` local time (6 hours ahead of UTC) cannot leak into `Last 15m / 1h` aggregations and inflate `Mbps` by ~6.5x.
+
 ## [2.7.4] - 2026-12-07
 
 ### Fixed
