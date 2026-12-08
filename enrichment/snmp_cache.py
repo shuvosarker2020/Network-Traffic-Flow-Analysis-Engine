@@ -71,7 +71,10 @@ class SNMPTelemetryCache:
             try:
                 with open(devices_file, "r") as f:
                     self.devices = json.load(f)
+                    now_ts = int(time.time())
                     for dev_id, dev in self.devices.items():
+                        if not dev.get("last_flow_ts"):
+                            dev["last_flow_ts"] = now_ts
                         self.device_by_ip[dev.get("ip")] = dev
                 logger.info(f"Loaded {len(self.devices)} devices into SNMP cache.")
             except Exception as e:
@@ -86,7 +89,12 @@ class SNMPTelemetryCache:
                 logger.error(f"Failed to load interfaces: {e}")
 
     def get_device(self, exporter_ip: str) -> Optional[Dict[str, Any]]:
+        now_ts = int(time.time())
         dev = self.device_by_ip.get(exporter_ip)
+        if dev:
+            dev["last_flow_ts"] = now_ts
+            dev["status"] = "ONLINE"
+            return dev
         if not dev and exporter_ip and exporter_ip != "0.0.0.0":
             # Auto-discover and register any router streaming flows immediately
             dev_id = f"dev-{exporter_ip.replace('.', '-')}"
@@ -111,6 +119,7 @@ class SNMPTelemetryCache:
                 "snmp_enabled": has_default_comm,
                 "snmp_status": "PENDING_POLL" if has_default_comm else "NOT_CONFIGURED",
                 "last_snmp_poll": None,
+                "last_flow_ts": now_ts,
             }
             self.devices[dev_id] = new_dev
             self.device_by_ip[exporter_ip] = new_dev
@@ -206,6 +215,35 @@ class SNMPTelemetryCache:
             self.save_devices()
             logger.warning(f"SNMP poll failed for {ip} ({device_id}): {e}")
             return {"status": "ERROR", "device_id": device_id, "message": str(e)}
+
+    def prune_inactive_devices(self, max_idle_seconds: int = 300) -> int:
+        """Automatically removes devices (and their cached interfaces) that have stopped sending flows."""
+        now_ts = int(time.time())
+        removed_ids = []
+        removed_ips = set()
+        with self._lock:
+            for dev_id, dev in list(self.devices.items()):
+                last_ts = int(dev.get("last_flow_ts") or now_ts)
+                if (now_ts - last_ts) > max_idle_seconds:
+                    removed_ids.append(dev_id)
+                    ip = dev.get("ip")
+                    if ip:
+                        removed_ips.add(ip)
+                        self.device_by_ip.pop(ip, None)
+                    self.devices.pop(dev_id, None)
+            if removed_ips:
+                for k in list(self.interfaces.keys()):
+                    if any(k.startswith(f"{ip}:") for ip in removed_ips):
+                        self.interfaces.pop(k, None)
+        if removed_ids:
+            self.save_devices()
+            if removed_ips:
+                self.save_interfaces()
+            logger.info(
+                f"Auto-removed {len(removed_ids)} inactive device(s) from inventory "
+                f"(no flows for >{max_idle_seconds}s): {', '.join(removed_ids)}"
+            )
+        return len(removed_ids)
 
     def get_interface(self, exporter_ip: str, if_index: int) -> Dict[str, Any]:
         key = f"{exporter_ip}:{if_index}"

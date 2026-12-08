@@ -356,20 +356,29 @@ class TrafficPatternEngine:
         """
         top_interfaces = self.storage.query(sql_interfaces)
         from enrichment.snmp_cache import snmp_cache
+        narrowing_keys = (
+            "src_ip", "dst_ip", "src_prefix", "dst_prefix", "src_as", "dst_as",
+            "protocol", "port", "src_port", "dst_port", "application", "dscp", "flow_direction"
+        )
+        is_traffic_filtered = any(bool(criteria.get(k)) for k in narrowing_keys)
         for iface in top_interfaces:
             dev = snmp_cache.devices.get(iface.get("device_id", ""), {})
             dev_ip = dev.get("ip", "0.0.0.0")
             meta = snmp_cache.get_interface(dev_ip, int(iface.get("in_ifindex") or 0))
             speed_bps = meta.get("speed_bps", 100_000_000_000)
             flow_mbps = float(iface.get("mbps") or 0.0)
+            snmp_in_mbps = float(meta.get("snmp_in_mbps") or 0.0)
+            if not is_traffic_filtered and snmp_in_mbps > 0 and flow_mbps > 0 and (0.5 <= (snmp_in_mbps / flow_mbps) <= 2.5):
+                iface["mbps"] = round(snmp_in_mbps, 2)
+                flow_mbps = iface["mbps"]
             util_pct = round(min(100.0, ((flow_mbps * 1_000_000.0) / max(1, speed_bps)) * 100.0), 2)
             iface["device_name"] = dev.get("hostname") or iface.get("device_name")
             iface["in_if_name"] = meta.get("name") or iface.get("in_if_name")
             iface["if_alias"] = meta.get("alias", "")
             iface["speed_readable"] = meta.get("speed_readable", "100GE")
             iface["utilization_pct"] = max(util_pct, float(meta.get("snmp_in_util_pct") or 0.0))
-            iface["snmp_in_mbps"] = meta.get("snmp_in_mbps", 0.0)
-            iface["snmp_out_mbps"] = meta.get("snmp_out_mbps", 0.0)
+            iface["snmp_in_mbps"] = snmp_in_mbps
+            iface["snmp_out_mbps"] = float(meta.get("snmp_out_mbps") or 0.0)
 
         # 6. Country Breakdown
         sql_countries = f"""
@@ -1024,39 +1033,141 @@ class TrafficPatternEngine:
         else:
             dst_prefix_expr = "(split_part(dst_ip, '.', 1) || '.' || split_part(dst_ip, '.', 2) || '.' || split_part(dst_ip, '.', 3) || '.0/24')"
 
-        # 1. Detailed multi-stage breakdown including Router & Interface
-        sql_flows = f"""
-        SELECT 
+        narrowing_keys = (
+            "src_ip", "dst_ip", "src_prefix", "dst_prefix", "src_as", "dst_as",
+            "protocol", "port", "src_port", "dst_port", "application", "dscp", "flow_direction"
+        )
+        is_traffic_filtered = any(bool(criteria.get(k)) for k in narrowing_keys)
+
+        # 1a. Exact per-(device_id, in_ifindex) totals so NO device or long-tail traffic is truncated
+        sql_iface_totals = f"""
+        SELECT
             device_id,
             in_ifindex,
-            in_if_name,
-            COALESCE(NULLIF(src_as_name, ''), 'AS' || src_as::VARCHAR, 'Internal Network') AS src_entity,
-            COALESCE(NULLIF(site, ''), 'Core Backbone') AS site_entity,
-            COALESCE(NULLIF(device_name, ''), device_id) AS device_entity,
-            {dst_prefix_expr} AS dst_prefix,
-            application,
-            flow_direction,
+            MAX(in_if_name) AS in_if_name,
+            MAX(COALESCE(NULLIF(site, ''), 'Core Backbone')) AS site_entity,
+            MAX(COALESCE(NULLIF(device_name, ''), device_id)) AS device_entity,
             SUM(bytes) AS bytes,
             ROUND(SUM(bytes) * 8.0 / ({actual_span} * 1000000.0), 2) AS mbps,
             ROUND(SUM(packets) * 1.0 / {actual_span}, 0) AS pps
         FROM raw_flows
         WHERE {where_clause}
-        GROUP BY device_id, in_ifindex, in_if_name, src_entity, site_entity, device_entity, dst_prefix, application, flow_direction
-        ORDER BY bytes DESC
-        LIMIT 80;
+        GROUP BY device_id, in_ifindex
+        ORDER BY bytes DESC;
+        """
+        iface_tot_rows = self.storage.query(sql_iface_totals)
+
+        from enrichment.snmp_cache import snmp_cache
+        iface_target = {}
+        total_flow_mbps_all = 0.0
+        total_target_mbps_all = 0.0
+        for ir in iface_tot_rows:
+            dev_id = ir.get("device_id", "")
+            if_idx = int(ir.get("in_ifindex") or 0)
+            dev = snmp_cache.devices.get(dev_id, {})
+            dev_ip = dev.get("ip", "0.0.0.0")
+            if_meta = snmp_cache.get_interface(dev_ip, if_idx)
+            if_name = if_meta.get("name") or ir.get("in_if_name") or f"if-{if_idx}"
+            if_alias = (if_meta.get("alias") or "").strip()
+            if_label = f"{if_name} ({if_alias})" if (if_alias and not if_alias.startswith("Interface ")) else if_name
+            dev_entity = dev.get("hostname") or ir.get("device_entity") or dev_id
+            flow_mbps = float(ir.get("mbps") or 0.0)
+            snmp_in_mbps = float(if_meta.get("snmp_in_mbps") or 0.0)
+            scale = 1.0
+            target_mbps = flow_mbps
+            if not is_traffic_filtered and snmp_in_mbps > 0 and flow_mbps > 0:
+                ratio = snmp_in_mbps / flow_mbps
+                if 0.5 <= ratio <= 2.5:
+                    scale = ratio
+                    target_mbps = round(snmp_in_mbps, 2)
+            total_flow_mbps_all += flow_mbps
+            total_target_mbps_all += target_mbps
+            iface_target[(dev_id, if_idx)] = {
+                "target_mbps": target_mbps,
+                "scale": scale,
+                "bytes": int(ir.get("bytes") or 0),
+                "pps": int(ir.get("pps") or 0),
+                "if_label": if_label,
+                "device_entity": dev_entity,
+                "site_entity": ir.get("site_entity") or "Core Backbone",
+            }
+
+        global_scale = (total_target_mbps_all / total_flow_mbps_all) if (not is_traffic_filtered and total_flow_mbps_all > 0) else 1.0
+        if not is_traffic_filtered and total_target_mbps_all > 0:
+            total_mbps = round(total_target_mbps_all, 2)
+
+        # 1b. Per-device top 35 detailed paths so ALL flow-enabled devices appear in Sankey/Treemap
+        sql_flows = f"""
+        SELECT * FROM (
+            SELECT
+                *,
+                ROW_NUMBER() OVER (PARTITION BY device_id ORDER BY bytes DESC) AS dev_rn
+            FROM (
+                SELECT 
+                    device_id,
+                    in_ifindex,
+                    in_if_name,
+                    COALESCE(NULLIF(src_as_name, ''), 'AS' || src_as::VARCHAR, 'Internal Network') AS src_entity,
+                    COALESCE(NULLIF(site, ''), 'Core Backbone') AS site_entity,
+                    COALESCE(NULLIF(device_name, ''), device_id) AS device_entity,
+                    {dst_prefix_expr} AS dst_prefix,
+                    application,
+                    flow_direction,
+                    SUM(bytes) AS bytes,
+                    ROUND(SUM(bytes) * 8.0 / ({actual_span} * 1000000.0), 2) AS mbps,
+                    ROUND(SUM(packets) * 1.0 / {actual_span}, 0) AS pps
+                FROM raw_flows
+                WHERE {where_clause}
+                GROUP BY device_id, in_ifindex, in_if_name, src_entity, site_entity, device_entity, dst_prefix, application, flow_direction
+            ) agg
+        ) ranked
+        WHERE dev_rn <= 35
+        ORDER BY bytes DESC;
         """
         rows = self.storage.query(sql_flows)
         total_bytes = max(1, total_bytes_exact)
 
-        from enrichment.snmp_cache import snmp_cache
+        detailed_mbps_by_iface = {}
+        detailed_bytes_by_iface = {}
         for r in rows:
-            dev = snmp_cache.devices.get(r.get("device_id", ""), {})
-            dev_ip = dev.get("ip", "0.0.0.0")
-            if_meta = snmp_cache.get_interface(dev_ip, int(r.get("in_ifindex") or 0))
-            if_name = if_meta.get("name") or r.get("in_if_name") or f"if-{r.get('in_ifindex', 0)}"
-            if_alias = (if_meta.get("alias") or "").strip()
-            r["device_entity"] = dev.get("hostname") or r["device_entity"]
-            r["if_label"] = f"{if_name} ({if_alias})" if (if_alias and not if_alias.startswith("Interface ")) else if_name
+            dev_id = r.get("device_id", "")
+            if_idx = int(r.get("in_ifindex") or 0)
+            meta = iface_target.get((dev_id, if_idx))
+            if meta:
+                r["device_entity"] = meta["device_entity"]
+                r["if_label"] = meta["if_label"]
+                r["mbps"] = round(float(r.get("mbps") or 0.0) * meta["scale"], 2)
+            else:
+                dev = snmp_cache.devices.get(dev_id, {})
+                dev_ip = dev.get("ip", "0.0.0.0")
+                if_meta = snmp_cache.get_interface(dev_ip, if_idx)
+                if_name = if_meta.get("name") or r.get("in_if_name") or f"if-{if_idx}"
+                if_alias = (if_meta.get("alias") or "").strip()
+                r["device_entity"] = dev.get("hostname") or r["device_entity"]
+                r["if_label"] = f"{if_name} ({if_alias})" if (if_alias and not if_alias.startswith("Interface ")) else if_name
+            key_if = (dev_id, if_idx)
+            detailed_mbps_by_iface[key_if] = detailed_mbps_by_iface.get(key_if, 0.0) + float(r.get("mbps") or 0.0)
+            detailed_bytes_by_iface[key_if] = detailed_bytes_by_iface.get(key_if, 0) + int(r.get("bytes") or 0)
+
+        # Preserve 100% of each interface's real/SNMP-aligned bandwidth by grouping remaining long-tail prefixes
+        for key_if, meta in iface_target.items():
+            rem_mbps = round(meta["target_mbps"] - detailed_mbps_by_iface.get(key_if, 0.0), 2)
+            rem_bytes = max(0, meta["bytes"] - detailed_bytes_by_iface.get(key_if, 0))
+            if rem_mbps > 0.05:
+                rows.append({
+                    "device_id": key_if[0],
+                    "in_ifindex": key_if[1],
+                    "src_entity": "Other Sources / Long-Tail",
+                    "site_entity": meta["site_entity"],
+                    "device_entity": meta["device_entity"],
+                    "if_label": meta["if_label"],
+                    "dst_prefix": "Other Prefixes (Long-Tail)",
+                    "application": "Mixed / Long-Tail",
+                    "flow_direction": "WAN",
+                    "bytes": rem_bytes,
+                    "mbps": rem_mbps,
+                    "pps": 0,
+                })
 
         # Node color palette
         PALETTE = [
@@ -1149,30 +1260,41 @@ class TrafficPatternEngine:
 
         treemap = {"name": "Dynamic Matched Flows", "children": treemap_children}
 
-        # Build Bar charts data
-        # Top 10 sources
-        top_srcs = {}
-        for r in rows:
-            top_srcs[r["src_entity"]] = top_srcs.get(r["src_entity"], 0.0) + r["mbps"]
-        sorted_srcs = sorted(top_srcs.items(), key=lambda x: x[1], reverse=True)[:8]
+        # Build Bar charts data from untruncated aggregations across all active devices
+        src_bar_rows = self.storage.query(f"""
+        SELECT
+            COALESCE(NULLIF(src_as_name, ''), 'AS' || src_as::VARCHAR, 'Internal Network') AS label,
+            ROUND(SUM(bytes) * 8.0 / ({actual_span} * 1000000.0), 2) AS mbps
+        FROM raw_flows
+        WHERE {where_clause}
+        GROUP BY label
+        ORDER BY SUM(bytes) DESC
+        LIMIT 10;
+        """)
+        sorted_srcs = [(r["label"], round(float(r["mbps"] or 0.0) * global_scale, 2)) for r in src_bar_rows]
 
-        # Top 10 prefixes
-        top_pfxs = {}
-        for r in rows:
-            top_pfxs[r["dst_prefix"]] = top_pfxs.get(r["dst_prefix"], 0.0) + r["mbps"]
-        sorted_pfxs = sorted(top_pfxs.items(), key=lambda x: x[1], reverse=True)[:8]
+        pfx_bar_rows = self.storage.query(f"""
+        SELECT
+            {dst_prefix_expr} AS label,
+            ROUND(SUM(bytes) * 8.0 / ({actual_span} * 1000000.0), 2) AS mbps
+        FROM raw_flows
+        WHERE {where_clause}
+        GROUP BY label
+        ORDER BY SUM(bytes) DESC
+        LIMIT 10;
+        """)
+        sorted_pfxs = [(r["label"], round(float(r["mbps"] or 0.0) * global_scale, 2)) for r in pfx_bar_rows]
 
-        # Top 10 sites
         top_sites = {}
-        for r in rows:
-            top_sites[r["site_entity"]] = top_sites.get(r["site_entity"], 0.0) + r["mbps"]
-        sorted_sites = sorted(top_sites.items(), key=lambda x: x[1], reverse=True)[:6]
+        for meta in iface_target.values():
+            top_sites[meta["site_entity"]] = top_sites.get(meta["site_entity"], 0.0) + meta["target_mbps"]
+        sorted_sites = sorted(top_sites.items(), key=lambda x: x[1], reverse=True)[:8]
 
-        # Top 10 interfaces
-        top_ifaces = {}
-        for r in rows:
-            top_ifaces[r["if_label"]] = top_ifaces.get(r["if_label"], 0.0) + r["mbps"]
-        sorted_ifaces = sorted(top_ifaces.items(), key=lambda x: x[1], reverse=True)[:10]
+        sorted_ifaces = sorted(
+            [(meta["if_label"], meta["target_mbps"]) for meta in iface_target.values()],
+            key=lambda x: x[1],
+            reverse=True,
+        )[:12]
 
         # Timeseries from DuckDB
         interval_sec = 60 if minutes <= 120 else 300

@@ -3,6 +3,18 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.7.6] - 2026-12-08
+
+### Fixed
+- **Untruncated Multi-Device Sankey, Ranked Bars & SNMP Calibration (`analytics/pattern_engine.py`)**:
+  - Replaced the global `LIMIT 80` query in `_build_dynamic_multiview()` (which dropped long-tail `/24` prefixes—causing Sankey/graphs to under-report bandwidth—and starved lower-volume routers out of Sankey) with:
+    1. Exact per-`(device_id, in_ifindex)` totals across all matching flows.
+    2. `ROW_NUMBER() OVER (PARTITION BY device_id ORDER BY bytes DESC) <= 35` so **every active flow-enabled device** is guaranteed representation in Sankey, Treemap, Sunburst, and Table.
+    3. Automatic `"Other Prefixes (Long-Tail)"` remainder grouping per interface so 100% of interface bandwidth is preserved.
+    4. Live SNMP 64-bit counter calibration (when `snmp_in_mbps > 0` and unfiltered within `0.5x–2.5x` of sampled flow rate) across Sankey, Ranked Bars, Treemap, Summary, and Pattern Reports (`analyze_pattern()`).
+- **Automatic Inactive Device Pruning (`enrichment/snmp_cache.py`, `api/main.py`)**:
+  - Tracked `last_flow_ts` per exporter in `SNMPTelemetryCache.get_device()` and added `prune_inactive_devices(max_idle_seconds=300)` (called in `snmp_polling_worker` and `GET /api/v1/devices`) so devices that stop sending flows (and their cached interfaces) are automatically removed from Device Inventory without manual deletion.
+
 ## [2.7.5] - 2026-12-07
 
 ### Fixed
