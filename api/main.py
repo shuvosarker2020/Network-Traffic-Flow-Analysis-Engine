@@ -186,7 +186,7 @@ async def retention_worker():
     while True:
         try:
             if hasattr(storage, "prune_old_flows"):
-                raw_hrs = int(config.get("storage", {}).get("raw_retention_hours", 6))
+                raw_hrs = int(config.get("storage", {}).get("raw_retention_hours", 2))
                 agg_days = int(config.get("storage", {}).get("retention_days", 90))
                 loop = asyncio.get_running_loop()
                 await loop.run_in_executor(_ingest_executor, storage.prune_old_flows, raw_hrs, agg_days)
@@ -302,7 +302,9 @@ async def clear_historical_data(request: Request):
         if attack_controller.is_active:
             attack_controller.stop()
         try:
-            if getattr(storage, "con", None) is not None:
+            if hasattr(storage, "clear_all"):
+                storage.clear_all()
+            elif getattr(storage, "con", None) is not None:
                 with storage._rwlock.write_lock():
                     storage.con.execute("DELETE FROM raw_flows;")
                     storage.con.execute("DELETE FROM flows_1m_agg;")

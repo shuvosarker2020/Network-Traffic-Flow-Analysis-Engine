@@ -373,40 +373,49 @@ class DuckDBStorageEngine(BaseStorageEngine):
 
         with self._rwlock.write_lock():
             inserted_raw = 0
+            cur = self.con.cursor()
             try:
-                if self._raw_flows_cols and self._raw_flows_cols != cols and len(self._raw_flows_cols) == len(cols):
-                    col_idx = {c: i for i, c in enumerate(cols)}
-                    perm = [col_idx[c] for c in self._raw_flows_cols if c in col_idx]
-                    if len(perm) == len(self._raw_flows_cols):
-                        appender_rows = [[r[i] for i in perm] for r in rows]
+                try:
+                    if self._raw_flows_cols and self._raw_flows_cols != cols and len(self._raw_flows_cols) == len(cols):
+                        col_idx = {c: i for i, c in enumerate(cols)}
+                        perm = [col_idx[c] for c in self._raw_flows_cols if c in col_idx]
+                        if len(perm) == len(self._raw_flows_cols):
+                            appender_rows = [[r[i] for i in perm] for r in rows]
+                        else:
+                            appender_rows = rows
                     else:
                         appender_rows = rows
-                else:
-                    appender_rows = rows
-                appender = self.con.appender("raw_flows")
-                appender.append_rows(appender_rows)
-                appender.flush()
-                inserted_raw = len(rows)
-            except Exception as app_err:
-                logger.warning(f"DuckDB appender fallback to executemany: {app_err}")
-                try:
-                    placeholders = ", ".join(["?"] * len(cols))
-                    col_names = ", ".join(cols)
-                    self.con.executemany(f"INSERT INTO raw_flows ({col_names}) VALUES ({placeholders})", rows)
+                    appender = cur.appender("raw_flows")
+                    appender.append_rows(appender_rows)
+                    appender.flush()
+                    del appender
                     inserted_raw = len(rows)
-                except Exception as e:
-                    logger.error(f"Error bulk inserting into DuckDB: {e}")
-                    return 0
+                except Exception as app_err:
+                    logger.warning(f"DuckDB appender fallback to executemany: {app_err}")
+                    try:
+                        placeholders = ", ".join(["?"] * len(cols))
+                        col_names = ", ".join(cols)
+                        cur.executemany(f"INSERT INTO raw_flows ({col_names}) VALUES ({placeholders})", rows)
+                        inserted_raw = len(rows)
+                    except Exception as e:
+                        logger.error(f"Error bulk inserting into DuckDB: {e}")
+                        return 0
 
-            if agg_rows:
+                if agg_rows:
+                    try:
+                        agg_app = cur.appender("flows_1m_agg")
+                        agg_app.append_rows(agg_rows)
+                        agg_app.flush()
+                        del agg_app
+                    except Exception as agg_err:
+                        logger.warning(f"flows_1m_agg appender warning: {agg_err}")
+
+                return inserted_raw
+            finally:
                 try:
-                    agg_app = self.con.appender("flows_1m_agg")
-                    agg_app.append_rows(agg_rows)
-                    agg_app.flush()
-                except Exception as agg_err:
-                    logger.warning(f"flows_1m_agg appender warning: {agg_err}")
-
-            return inserted_raw
+                    cur.close()
+                except Exception:
+                    pass
 
     def insert_interface_history(self, records: List[Dict[str, Any]]) -> int:
         if not records or self.read_only:
@@ -428,15 +437,21 @@ class DuckDBStorageEngine(BaseStorageEngine):
                 float(r.get("snmp_out_util_pct", 0.0)),
             ])
         with self._rwlock.write_lock():
+            cur = self.con.cursor()
             try:
-                self.con.executemany(
-                    "INSERT INTO interface_snmp_history (timestamp, device_id, device_ip, if_index, if_name, if_alias, speed_bps, in_mbps, out_mbps, in_util_pct, out_util_pct) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    rows
-                )
+                app = cur.appender("interface_snmp_history")
+                app.append_rows(rows)
+                app.flush()
+                del app
                 return len(rows)
             except Exception as e:
                 logger.debug(f"Error inserting interface history: {e}")
                 return 0
+            finally:
+                try:
+                    cur.close()
+                except Exception:
+                    pass
 
     def query(self, sql: str, params: Optional[dict] = None) -> List[Dict[str, Any]]:
         with self._rwlock.read_lock():
@@ -461,10 +476,13 @@ class DuckDBStorageEngine(BaseStorageEngine):
                         pass
 
     def insert_alert(self, alert: Dict[str, Any]):
-        with self.lock:
+        if self.read_only:
+            return
+        with self._rwlock.write_lock():
+            cur = self.con.cursor()
             try:
                 ts = _to_utc_naive(alert.get("timestamp"))
-                self.con.execute("""
+                cur.execute("""
                 INSERT OR REPLACE INTO alerts 
                 (alert_id, timestamp, category, severity, title, description, target_ip, source_ip, metric_value, threshold, status, mitigation_status)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -477,26 +495,59 @@ class DuckDBStorageEngine(BaseStorageEngine):
                 ))
             except Exception as e:
                 logger.error(f"Failed to insert alert: {e}")
+            finally:
+                try:
+                    cur.close()
+                except Exception:
+                    pass
 
-    def prune_old_flows(self, raw_retention_hours: int = 6, agg_retention_days: int = 90) -> Dict[str, Any]:
-        """Trims aged raw_flows & rollup rows and checkpoints WAL to keep storage compact."""
+    def prune_old_flows(self, raw_retention_hours: int = 2, agg_retention_days: int = 90) -> Dict[str, Any]:
+        """Trims aged raw_flows & rollup rows and checkpoints WAL only when rows were deleted."""
         if self.read_only:
             return {"status": "SKIPPED"}
         now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
         raw_cutoff = (now_utc - datetime.timedelta(hours=max(1, int(raw_retention_hours)))).strftime("%Y-%m-%d %H:%M:%S")
         agg_cutoff = (now_utc - datetime.timedelta(days=max(1, int(agg_retention_days)))).strftime("%Y-%m-%d %H:%M:%S")
         with self._rwlock.write_lock():
+            cur = self.con.cursor()
             try:
-                self.con.execute(f"DELETE FROM raw_flows WHERE timestamp < TIMESTAMP '{raw_cutoff}';")
-                self.con.execute(f"DELETE FROM flows_1m_agg WHERE timestamp < TIMESTAMP '{agg_cutoff}';")
-                self.con.execute("CHECKPOINT;")
-                return {"status": "OK", "raw_cutoff": raw_cutoff, "agg_cutoff": agg_cutoff}
+                has_old_raw = bool(cur.execute(f"SELECT 1 FROM raw_flows WHERE timestamp < TIMESTAMP '{raw_cutoff}' LIMIT 1;").fetchone())
+                has_old_agg = bool(cur.execute(f"SELECT 1 FROM flows_1m_agg WHERE timestamp < TIMESTAMP '{agg_cutoff}' LIMIT 1;").fetchone())
+                if has_old_raw:
+                    cur.execute(f"DELETE FROM raw_flows WHERE timestamp < TIMESTAMP '{raw_cutoff}';")
+                if has_old_agg:
+                    cur.execute(f"DELETE FROM flows_1m_agg WHERE timestamp < TIMESTAMP '{agg_cutoff}';")
+                if has_old_raw or has_old_agg:
+                    cur.execute("CHECKPOINT;")
+                return {"status": "OK", "raw_cutoff": raw_cutoff, "agg_cutoff": agg_cutoff, "pruned": has_old_raw or has_old_agg}
             except Exception as e:
                 logger.error(f"Retention prune failed: {e}")
                 return {"status": "ERROR", "error": str(e)}
+            finally:
+                try:
+                    cur.close()
+                except Exception:
+                    pass
+
+    def clear_all(self):
+        if self.read_only:
+            return
+        with self._rwlock.write_lock():
+            cur = self.con.cursor()
+            try:
+                cur.execute("DELETE FROM raw_flows;")
+                cur.execute("DELETE FROM flows_1m_agg;")
+                cur.execute("DELETE FROM flows_5m_rollup;")
+                cur.execute("DELETE FROM alerts;")
+                cur.execute("CHECKPOINT;")
+            finally:
+                try:
+                    cur.close()
+                except Exception:
+                    pass
 
     def close(self):
-        with self.lock:
+        with self._rwlock.write_lock():
             try:
                 self.con.close()
             except Exception:

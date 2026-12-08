@@ -37,7 +37,7 @@ storage:
     database: "aegisflow"
   batch_size: 5000
   flush_interval_seconds: 1.0
-  raw_retention_hours: 6
+  raw_retention_hours: 2
   retention_days: 90
 
 enrichment:

@@ -3,6 +3,14 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.8.1] - 2026-12-08
+
+### Fixed
+- **Permanent Fix for DuckDB `Resource In Use Error` & Multi-Thread Contention (`storage/duckdb_driver.py`, `api/main.py`, `config/config.yaml`)**:
+  - Unified all DuckDB write paths (`insert_flows`, `insert_interface_history`, `insert_alert`, `prune_old_flows`, `clear_all`, `close`) under `self._rwlock.write_lock()` (fixing `insert_alert()` which previously used `self.lock` and collided with `appender` on `self.con`).
+  - Isolated every write operation onto its own `cur = self.con.cursor()` (closing in `finally:` and deleting `appender` handles immediately after `flush()`), and switched `insert_interface_history()` to native `Appender`.
+  - Updated `prune_old_flows()` to skip `CHECKPOINT;` when no aged rows exist and tuned `raw_retention_hours: 2` in `config/config.yaml` (keeping 90 days of `flows_1m_agg` rollups) for smooth 45 Gbps → 1 Tbps carrier scale.
+
 ## [2.8.0] - 2026-12-08
 
 ### Added & Fixed
