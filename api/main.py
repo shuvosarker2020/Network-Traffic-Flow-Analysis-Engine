@@ -165,8 +165,9 @@ async def snmp_polling_worker():
     while True:
         try:
             loop = asyncio.get_running_loop()
-            idle_timeout = int(config.get("collector", {}).get("device_idle_timeout_seconds", 300))
-            snmp_cache.prune_inactive_devices(max_idle_seconds=idle_timeout)
+            idle_timeout = int(config.get("collector", {}).get("device_idle_timeout_seconds", 1800))
+            if ingest_queue.qsize() < 1000:
+                snmp_cache.prune_inactive_devices(max_idle_seconds=idle_timeout)
             now_ts = int(time.time())
             for dev_id, dev in list(snmp_cache.devices.items()):
                 if dev.get("snmp_enabled") and dev.get("snmp_community"):
@@ -522,8 +523,9 @@ def get_chargebacks(days: int = 30):
 
 @app.get("/api/v1/devices")
 def get_devices(limit: int = 100, vendor: str = None, site: str = None, auto_discovered: bool = None):
-    idle_timeout = int(config.get("collector", {}).get("device_idle_timeout_seconds", 300))
-    snmp_cache.prune_inactive_devices(max_idle_seconds=idle_timeout)
+    idle_timeout = int(config.get("collector", {}).get("device_idle_timeout_seconds", 1800))
+    if ingest_queue.qsize() < 1000:
+        snmp_cache.prune_inactive_devices(max_idle_seconds=idle_timeout)
     devices = list(snmp_cache.devices.values())
     if auto_discovered is True:
         devices = [d for d in devices if d.get("auto_discovered") is True or d.get("vendor") == "Auto-Discovered"]

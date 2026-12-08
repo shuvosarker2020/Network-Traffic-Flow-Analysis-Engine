@@ -3,6 +3,14 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.8.2] - 2026-12-08
+
+### Fixed
+- **Strict Mutex Serialization for DuckDB (`storage/duckdb_driver.py`)**:
+  - Replaced `_ReadWriteLock` condition-variable reader concurrency with a single `threading.RLock()` across all reads and writes (`read_lock()`, `write_lock()`, `self.lock`), eliminating concurrent `self.con.cursor()` calls that triggered `Resource In Use Error: connection is busy with another call` on DuckDB `0.10.x`–`1.x`.
+- **Queue-Backlog Guard on Device Auto-Pruning (`api/main.py`)**:
+  - Increased `device_idle_timeout_seconds` default from `300s` to `1800s` and skipped `prune_inactive_devices()` whenever `ingest_queue.qsize() >= 1000`, preventing active routers from being pruned during an ingestion backlog.
+
 ## [2.8.1] - 2026-12-08
 
 ### Fixed

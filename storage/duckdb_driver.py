@@ -28,43 +28,19 @@ logger = logging.getLogger("AegisFlow.Storage.DuckDB")
 
 
 class _ReadWriteLock:
-    """Allows multiple concurrent DuckDB read cursors while keeping writes exclusive."""
+    """Strict mutex lock (RLock) serializing all DuckDB operations to prevent 'Resource In Use' errors."""
     def __init__(self):
-        self._cond = threading.Condition(threading.Lock())
-        self._readers = 0
-        self._writers_waiting = 0
-        self._writing = False
+        self._lock = threading.RLock()
 
     @contextmanager
     def read_lock(self):
-        with self._cond:
-            while self._writing or self._writers_waiting > 0:
-                self._cond.wait()
-            self._readers += 1
-        try:
+        with self._lock:
             yield
-        finally:
-            with self._cond:
-                self._readers -= 1
-                if self._readers == 0:
-                    self._cond.notify_all()
 
     @contextmanager
     def write_lock(self):
-        with self._cond:
-            self._writers_waiting += 1
-            try:
-                while self._writing or self._readers > 0:
-                    self._cond.wait()
-                self._writing = True
-            finally:
-                self._writers_waiting -= 1
-        try:
+        with self._lock:
             yield
-        finally:
-            with self._cond:
-                self._writing = False
-                self._cond.notify_all()
 
 
 class DuckDBStorageEngine(BaseStorageEngine):
@@ -72,8 +48,8 @@ class DuckDBStorageEngine(BaseStorageEngine):
         self.db_path = db_path
         self.read_only = read_only
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
-        self.lock = threading.Lock()
         self._rwlock = _ReadWriteLock()
+        self.lock = self._rwlock._lock
         self._raw_flows_cols = None
         self._agg_1m_cols = None
         
