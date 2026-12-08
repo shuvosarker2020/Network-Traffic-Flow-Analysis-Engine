@@ -53,8 +53,17 @@ class DuckDBStorageEngine(BaseStorageEngine):
         self._raw_flows_cols = None
         self._agg_1m_cols = None
         
-        # Connect to DuckDB database
-        self.con = duckdb.connect(database=self.db_path, read_only=read_only)
+        # Connect to DuckDB database (auto-recover if an abrupt kill left a mismatched WAL file)
+        try:
+            self.con = duckdb.connect(database=self.db_path, read_only=read_only)
+        except Exception as e:
+            wal_path = f"{self.db_path}.wal"
+            if not read_only and "wal" in str(e).lower() and os.path.exists(wal_path):
+                logger.warning(f"Removing mismatched DuckDB WAL file {wal_path}: {e}")
+                os.remove(wal_path)
+                self.con = duckdb.connect(database=self.db_path, read_only=read_only)
+            else:
+                raise
         self.con.execute(f"PRAGMA threads={threads};")
         self.con.execute("PRAGMA memory_limit='4GB';")
         try:

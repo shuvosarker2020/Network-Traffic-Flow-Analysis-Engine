@@ -3,6 +3,12 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.8.3] - 2026-12-08
+
+### Fixed
+- **Automatic DuckDB WAL Mismatch Recovery (`storage/duckdb_driver.py`)**:
+  - `DuckDBStorageEngine.__init__()` now catches WAL replay failures (`WAL does not match database file`), removes the stale `.wal` file, logs a warning, and retries `duckdb.connect()` automatically instead of crashing on startup.
+
 ## [2.8.2] - 2026-12-08
 
 ### Fixed
