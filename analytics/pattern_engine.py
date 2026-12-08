@@ -36,9 +36,22 @@ def ip_to_int_sql(col_name: str) -> str:
     )
 
 class TrafficPatternEngine:
+    HOST_ONLY_FILTERS = (
+        "src_ip", "dst_ip", "src_prefix", "dst_prefix",
+        "protocol", "dscp", "port", "src_port", "dst_port"
+    )
+
     def __init__(self, storage: BaseStorageEngine):
         self.storage = storage
         self._anchor_cache = {"ts": 0.0, "val": None}
+
+    def _has_agg_data(self, where_clause: str) -> bool:
+        """Checks if pre-aggregated 1-minute rollup rows exist for the filter."""
+        try:
+            rows = self.storage.query(f"SELECT 1 AS ok FROM flows_1m_agg WHERE {where_clause} LIMIT 1;")
+            return bool(rows)
+        except Exception:
+            return False
 
     def _get_db_anchor_time(self) -> Optional[datetime]:
         """Returns the maximum timestamp in raw_flows (cached 15s to avoid repeated full scans)."""
@@ -274,19 +287,25 @@ class TrafficPatternEngine:
         """
         time_clause, duration_sec, interval_sec, start_iso, end_iso = self.parse_time_bounds(criteria, default_minutes=minutes)
         where_clause = self.build_where_clause(criteria, minutes=minutes)
+        has_host_filter = any(criteria.get(k) not in (None, "") for k in self.HOST_ONLY_FILTERS)
+        use_agg = (not has_host_filter) and self._has_agg_data(where_clause)
+        src_table = "flows_1m_agg" if use_agg else "raw_flows"
+        flow_cnt_expr = "COALESCE(SUM(flow_count), 0)" if use_agg else "COUNT(*)"
+        uniq_src_expr = "APPROX_COUNT_DISTINCT(src_as)" if use_agg else "APPROX_COUNT_DISTINCT(src_ip)"
+        uniq_dst_expr = "APPROX_COUNT_DISTINCT(dst_prefix24)" if use_agg else "APPROX_COUNT_DISTINCT(dst_ip)"
 
         # 1. Overall Summary Metrics (using actual active flow span for accurate wire-rate)
         sql_summary = f"""
         SELECT 
             COALESCE(SUM(bytes), 0) AS total_bytes,
             COALESCE(SUM(packets), 0) AS total_packets,
-            COUNT(*) AS flow_count,
-            APPROX_COUNT_DISTINCT(src_ip) AS unique_sources,
-            APPROX_COUNT_DISTINCT(dst_ip) AS unique_destinations,
+            {flow_cnt_expr} AS flow_count,
+            {uniq_src_expr} AS unique_sources,
+            {uniq_dst_expr} AS unique_destinations,
             COUNT(DISTINCT device_id) AS matched_devices,
             ROUND(COALESCE(SUM(bytes), 0) * 8.0 / (GREATEST(60.0, LEAST({duration_sec}.0, COALESCE(EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp))), {duration_sec}.0))) * 1000000.0), 2) AS avg_mbps,
             ROUND(COALESCE(SUM(packets), 0) * 1.0 / GREATEST(60.0, LEAST({duration_sec}.0, COALESCE(EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp))), {duration_sec}.0))), 0) AS avg_pps
-        FROM raw_flows
+        FROM {src_table}
         WHERE {where_clause};
         """
         summary_rows = self.storage.query(sql_summary)
@@ -300,8 +319,8 @@ class TrafficPatternEngine:
                 time_bucket(INTERVAL '{interval_sec} SECOND', timestamp) AS time_point,
                 ROUND(SUM(bytes) * 8.0 / ({interval_sec} * 1000000.0), 2) AS mbps,
                 ROUND(SUM(packets) * 1.0 / {interval_sec}, 0) AS pps,
-                COUNT(*) AS flows
-            FROM raw_flows
+                {flow_cnt_expr} AS flows
+            FROM {src_table}
             WHERE {where_clause}
             GROUP BY time_point
             ORDER BY time_point ASC;
@@ -317,8 +336,8 @@ class TrafficPatternEngine:
             src_as, src_as_name, dst_as, dst_as_name, dst_as_category,
             SUM(bytes) AS bytes,
             ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
-            COUNT(*) AS flow_count
-        FROM raw_flows
+            {flow_cnt_expr} AS flow_count
+        FROM {src_table}
         WHERE {where_clause}
         GROUP BY src_as, src_as_name, dst_as, dst_as_name, dst_as_category
         ORDER BY bytes DESC
@@ -326,8 +345,19 @@ class TrafficPatternEngine:
         """
         top_asns = self.storage.query(sql_asns)
 
-        # 4. Top IP Talker Conversations in this pattern
+        # 4. Top IP Talker Conversations (bounded Top-N CTE prevents multi-GB DuckDB spill)
         sql_convs = f"""
+        WITH top_raw AS (
+            SELECT
+                src_ip, src_country, src_as_name,
+                dst_ip, dst_country, dst_as_name,
+                application, protocol, dst_port, flow_direction,
+                bytes, packets
+            FROM raw_flows
+            WHERE {where_clause}
+            ORDER BY bytes DESC
+            LIMIT 50000
+        )
         SELECT 
             src_ip, src_country, src_as_name,
             dst_ip, dst_country, dst_as_name,
@@ -335,8 +365,7 @@ class TrafficPatternEngine:
             SUM(bytes) AS bytes,
             ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
             SUM(packets) AS packets
-        FROM raw_flows
-        WHERE {where_clause}
+        FROM top_raw
         GROUP BY src_ip, src_country, src_as_name, dst_ip, dst_country, dst_as_name, application, protocol, dst_port, flow_direction
         ORDER BY bytes DESC
         LIMIT 12;
@@ -350,7 +379,7 @@ class TrafficPatternEngine:
             SUM(bytes) AS bytes,
             ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
             SUM(packets) AS packets
-        FROM raw_flows
+        FROM {src_table}
         WHERE {where_clause}
         GROUP BY device_id, device_name, in_ifindex, in_if_name, out_if_name, site
         ORDER BY bytes DESC
@@ -392,8 +421,8 @@ class TrafficPatternEngine:
                 src_country, dst_country,
                 SUM(bytes) AS bytes,
                 ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
-                COUNT(*) AS flow_count
-            FROM raw_flows
+                {flow_cnt_expr} AS flow_count
+            FROM {src_table}
             WHERE {where_clause}
             GROUP BY src_country, dst_country
             ORDER BY bytes DESC
@@ -406,8 +435,8 @@ class TrafficPatternEngine:
                 application, app_category,
                 SUM(bytes) AS bytes,
                 ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
-                COUNT(*) AS flow_count
-            FROM raw_flows
+                {flow_cnt_expr} AS flow_count
+            FROM {src_table}
             WHERE {where_clause}
             GROUP BY application, app_category
             ORDER BY bytes DESC
@@ -422,8 +451,8 @@ class TrafficPatternEngine:
                 SUM(bytes) AS bytes,
                 ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
                 ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000000.0), 3) AS gbps,
-                COUNT(*) AS flow_count
-            FROM raw_flows
+                {flow_cnt_expr} AS flow_count
+            FROM {src_table}
             WHERE {where_clause}
             GROUP BY upstream_provider, service_name
             ORDER BY bytes DESC
@@ -1011,12 +1040,19 @@ class TrafficPatternEngine:
         # Determine prefix aggregation mask (/24 default, /32 host, or /16 supernet)
         req_mask = int(criteria.get("prefix_mask") or 24)
         dst_f = str(criteria.get("dst_prefix") or criteria.get("dst_ip") or "").strip()
-        if req_mask == 32 or (dst_f and ("/32" in dst_f or "/" not in dst_f)):
+        is_host_mask = (req_mask == 32 or (dst_f and ("/32" in dst_f or "/" not in dst_f)))
+        has_host_filter = any(criteria.get(k) not in (None, "") for k in self.HOST_ONLY_FILTERS)
+        use_agg = (not is_host_mask) and (not has_host_filter) and self._has_agg_data(where_clause)
+        src_table = "flows_1m_agg" if use_agg else "raw_flows"
+        flow_cnt_expr = "COALESCE(SUM(flow_count), 0)" if use_agg else "COUNT(*)"
+
+        if is_host_mask:
             dst_prefix_expr = "(dst_ip || '/32')"
         elif req_mask == 16:
-            dst_prefix_expr = "(split_part(dst_ip, '.', 1) || '.' || split_part(dst_ip, '.', 2) || '.0.0/16')"
+            col_p = "dst_prefix24" if use_agg else "dst_ip"
+            dst_prefix_expr = f"(split_part({col_p}, '.', 1) || '.' || split_part({col_p}, '.', 2) || '.0.0/16')"
         else:
-            dst_prefix_expr = "(split_part(dst_ip, '.', 1) || '.' || split_part(dst_ip, '.', 2) || '.' || split_part(dst_ip, '.', 3) || '.0/24')"
+            dst_prefix_expr = "dst_prefix24" if use_agg else "(split_part(dst_ip, '.', 1) || '.' || split_part(dst_ip, '.', 2) || '.' || split_part(dst_ip, '.', 3) || '.0/24')"
 
         narrowing_keys = (
             "src_ip", "dst_ip", "src_prefix", "dst_prefix", "src_as", "dst_as",
@@ -1034,10 +1070,10 @@ class TrafficPatternEngine:
             MAX(COALESCE(NULLIF(device_name, ''), device_id)) AS device_entity,
             SUM(bytes) AS bytes,
             SUM(packets) AS packets,
-            COUNT(*) AS flow_count,
+            {flow_cnt_expr} AS flow_count,
             MIN(timestamp) AS min_ts,
             MAX(timestamp) AS max_ts
-        FROM raw_flows
+        FROM {src_table}
         WHERE {where_clause}
         GROUP BY device_id, in_ifindex
         ORDER BY bytes DESC;
@@ -1126,12 +1162,30 @@ class TrafficPatternEngine:
         if not is_traffic_filtered and total_target_mbps_all > 0:
             total_mbps = round(total_target_mbps_all, 2)
 
-        # 1b. Bounded per-device top 35 detailed paths (narrow GROUP BY + HAVING pruning for high-volume datasets)
+        # 1b. Bounded per-device top 35 detailed paths (flows_1m_agg fast path OR per-device Top-N raw CTE for zero disk spill)
         having_clause = ""
         if total_flows_exact > 5000 and dev_totals:
             min_dev_bytes = min((v for v in dev_totals.values() if v > 0), default=0)
             having_bytes = max(1, int(min_dev_bytes * 0.0005))
             having_clause = f"HAVING SUM(bytes) >= {having_bytes}"
+
+        if use_agg:
+            flows_source_sql = "flows_1m_agg"
+            flows_where_sql = f"WHERE {where_clause}"
+        else:
+            top_devs = sorted(dev_totals.items(), key=lambda x: x[1], reverse=True)[:8]
+            if top_devs:
+                unions = []
+                for did, _ in top_devs:
+                    safe_did = str(did).replace("'", "''")
+                    unions.append(
+                        f"(SELECT device_id, in_ifindex, src_as, src_as_name, dst_ip, application, flow_direction, bytes, packets "
+                        f"FROM raw_flows WHERE {where_clause} AND device_id = '{safe_did}' ORDER BY bytes DESC LIMIT 50000)"
+                    )
+                flows_source_sql = f"({' UNION ALL '.join(unions)}) AS bounded_raw"
+            else:
+                flows_source_sql = f"(SELECT device_id, in_ifindex, src_as, src_as_name, dst_ip, application, flow_direction, bytes, packets FROM raw_flows WHERE {where_clause} ORDER BY bytes DESC LIMIT 50000) AS bounded_raw"
+            flows_where_sql = ""
 
         sql_flows = f"""
         SELECT * FROM (
@@ -1149,8 +1203,8 @@ class TrafficPatternEngine:
                     SUM(bytes) AS bytes,
                     ROUND(SUM(bytes) * 8.0 / ({actual_span} * 1000000.0), 2) AS mbps,
                     ROUND(SUM(packets) * 1.0 / {actual_span}, 0) AS pps
-                FROM raw_flows
-                WHERE {where_clause}
+                FROM {flows_source_sql}
+                {flows_where_sql}
                 GROUP BY device_id, in_ifindex, src_entity, dst_prefix, application, flow_direction
                 {having_clause}
             ) agg
@@ -1328,7 +1382,7 @@ class TrafficPatternEngine:
             time_bucket(INTERVAL '{interval_sec} SECOND', timestamp) AS time_point,
             ROUND(SUM(bytes) * 8.0 / ({interval_sec} * 1000000.0), 2) AS mbps,
             ROUND(SUM(packets) * 1.0 / {interval_sec}, 0) AS pps
-        FROM raw_flows
+        FROM {src_table}
         WHERE {where_clause}
         GROUP BY time_point
         ORDER BY time_point ASC;

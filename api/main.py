@@ -180,6 +180,23 @@ async def snmp_polling_worker():
             logger.debug(f"SNMP polling loop error: {e}")
             await asyncio.sleep(120)
 
+async def retention_worker():
+    """Periodically trims raw_flows beyond raw_retention_hours while keeping 1m rollups."""
+    await asyncio.sleep(60)
+    while True:
+        try:
+            if hasattr(storage, "prune_old_flows"):
+                raw_hrs = int(config.get("storage", {}).get("raw_retention_hours", 6))
+                agg_days = int(config.get("storage", {}).get("retention_days", 90))
+                loop = asyncio.get_running_loop()
+                await loop.run_in_executor(_ingest_executor, storage.prune_old_flows, raw_hrs, agg_days)
+            await asyncio.sleep(1800)
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.debug(f"Retention worker error: {e}")
+            await asyncio.sleep(1800)
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Initializing AegisFlow Network Intelligence Engine...")
@@ -203,6 +220,7 @@ async def lifespan(app: FastAPI):
     scheduler_task = asyncio.create_task(report_scheduler.start())
     attack_task = asyncio.create_task(attack_campaign_worker())
     snmp_task = asyncio.create_task(snmp_polling_worker())
+    retention_task = asyncio.create_task(retention_worker())
 
     yield
 
@@ -214,6 +232,7 @@ async def lifespan(app: FastAPI):
     scheduler_task.cancel()
     attack_task.cancel()
     snmp_task.cancel()
+    retention_task.cancel()
     storage.close()
 
 app = FastAPI(title="AegisFlow Network Intelligence Engine", version="2.0", lifespan=lifespan)
@@ -284,9 +303,12 @@ async def clear_historical_data(request: Request):
             attack_controller.stop()
         try:
             if getattr(storage, "con", None) is not None:
-                storage.con.execute("DELETE FROM raw_flows;")
-                storage.con.execute("DELETE FROM flows_5m_rollup;")
-                storage.con.execute("DELETE FROM alerts;")
+                with storage._rwlock.write_lock():
+                    storage.con.execute("DELETE FROM raw_flows;")
+                    storage.con.execute("DELETE FROM flows_1m_agg;")
+                    storage.con.execute("DELETE FROM flows_5m_rollup;")
+                    storage.con.execute("DELETE FROM alerts;")
+                    storage.con.execute("CHECKPOINT;")
             elif getattr(storage, "client", None) is not None:
                 storage.client.command("TRUNCATE TABLE IF EXISTS raw_flows")
                 storage.client.command("TRUNCATE TABLE IF EXISTS flows_5m_rollup")

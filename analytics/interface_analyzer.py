@@ -11,6 +11,13 @@ class InterfaceAnalyzer:
     def __init__(self, storage: BaseStorageEngine):
         self.storage = storage
 
+    def _has_agg(self, minutes: int) -> bool:
+        try:
+            rows = self.storage.query(f"SELECT 1 AS ok FROM flows_1m_agg WHERE timestamp >= {utc_cutoff_sql(minutes=minutes)} LIMIT 1;")
+            return bool(rows)
+        except Exception:
+            return False
+
     def get_interface_utilization(
         self,
         limit: int = 50,
@@ -23,6 +30,7 @@ class InterfaceAnalyzer:
         Calculates interface-level (IN / OUT) utilization against provisioned bandwidth capacity,
         enriched with SNMP interface descriptions (ifAlias) and true SNMP 64-bit hardware counter rates.
         """
+        src_table = "flows_1m_agg" if self._has_agg(minutes) else "raw_flows"
         where_parts = [f"timestamp >= {utc_cutoff_sql(minutes=minutes)}"]
         if device_name:
             safe_dev = device_name.replace("'", "''").lower()
@@ -39,7 +47,7 @@ class InterfaceAnalyzer:
             in_if_name AS if_name,
             SUM(bytes) AS total_bytes,
             GREATEST(60.0, EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp)))) AS span_sec
-        FROM raw_flows
+        FROM {src_table}
         WHERE {where_sql} AND in_ifindex > 0
         GROUP BY device_id, device_name, site, vendor, in_ifindex, in_if_name
         ORDER BY total_bytes DESC
@@ -51,7 +59,7 @@ class InterfaceAnalyzer:
             out_ifindex AS if_index,
             SUM(bytes) AS total_bytes,
             GREATEST(60.0, EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp)))) AS span_sec
-        FROM raw_flows
+        FROM {src_table}
         WHERE {where_sql} AND out_ifindex > 0
         GROUP BY device_id, out_ifindex;
         """
@@ -285,14 +293,17 @@ class InterfaceAnalyzer:
 
     def get_site_to_site_traffic(self, minutes: int = 60) -> List[Dict[str, Any]]:
         """Traffic matrix between physical data centers, branches, and cloud locations."""
+        use_agg = self._has_agg(minutes)
+        src_table = "flows_1m_agg" if use_agg else "raw_flows"
+        cnt_expr = "COALESCE(SUM(flow_count), 0)" if use_agg else "COUNT(*)"
         sql = f"""
         SELECT 
             site AS src_site,
             dst_cloud AS dst_site_or_cloud,
             SUM(bytes) AS bytes,
             ROUND(SUM(bytes) * 8.0 / ({minutes} * 60.0 * 1000000.0), 2) AS mbps,
-            COUNT(*) AS flow_count
-        FROM raw_flows
+            {cnt_expr} AS flow_count
+        FROM {src_table}
         WHERE timestamp >= {utc_cutoff_sql(minutes=minutes)}
         GROUP BY site, dst_cloud
         ORDER BY bytes DESC

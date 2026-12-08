@@ -3,6 +3,18 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.8.0] - 2026-12-08
+
+### Added & Fixed
+- **Zero-Spill 1-Minute Rollup & Retention Engine (`storage/duckdb_driver.py`, `api/main.py`, `config/config.yaml`)**:
+  - Added `PRAGMA max_temp_directory_size='2GB'` in `DuckDBStorageEngine` to cap disk spill and prevent runaway 27GB `.tmp` growth.
+  - Added `flows_1m_agg` pre-aggregated 1-minute rollup table populated via native DuckDB `Appender` inside `insert_flows()`.
+  - Added `prune_old_flows(raw_retention_hours=6, agg_retention_days=90)` + `CHECKPOINT` and a background `retention_worker()` (every 30 minutes) so raw flow storage stays bounded while 1-minute analytics history is preserved for 90 days (`storage.raw_retention_hours: 6`).
+  - Updated `/api/v1/system/clear-data` to clear `flows_1m_agg` and run `CHECKPOINT;`.
+- **Zero-Spill Analytics Fast Paths (`analytics/pattern_engine.py`, `analytics/top_talkers.py`, `analytics/interface_analyzer.py`)**:
+  - Routed Overview KPIs, Top Applications, Direction Breakdown, Throughput Timeseries, Interface Utilization, Site-to-Site Matrix, Pattern Studio Multiview, and Pattern Summary/ASN/Interface queries to `flows_1m_agg` whenever populated (10x–30x fewer rows, sub-second response).
+  - Bounded high-cardinality IP conversation & raw fallback queries (`sql_convs`, `get_top_source_ips`, `get_top_destination_ips`, `get_top_conversations`, and `raw_flows` `/32` fallback in `_build_dynamic_multiview`) with Top-N CTEs (`LIMIT 50000`–`100000`) before `GROUP BY` to eliminate multi-GB DuckDB hash-table spills.
+
 ## [2.7.7] - 2026-12-08
 
 ### Fixed

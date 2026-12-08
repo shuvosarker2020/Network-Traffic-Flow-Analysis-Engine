@@ -75,11 +75,16 @@ class DuckDBStorageEngine(BaseStorageEngine):
         self.lock = threading.Lock()
         self._rwlock = _ReadWriteLock()
         self._raw_flows_cols = None
+        self._agg_1m_cols = None
         
         # Connect to DuckDB database
         self.con = duckdb.connect(database=self.db_path, read_only=read_only)
         self.con.execute(f"PRAGMA threads={threads};")
         self.con.execute("PRAGMA memory_limit='4GB';")
+        try:
+            self.con.execute("PRAGMA max_temp_directory_size='2GB';")
+        except Exception:
+            pass
         if not read_only:
             self._init_schema()
 
@@ -210,6 +215,44 @@ class DuckDBStorageEngine(BaseStorageEngine):
             except Exception:
                 self._raw_flows_cols = None
 
+            # 5. 1-Minute Pre-Aggregated Rollup Table (prevents multi-GB DuckDB query spills)
+            self.con.execute("""
+            CREATE TABLE IF NOT EXISTS flows_1m_agg (
+                timestamp TIMESTAMP,
+                device_id VARCHAR,
+                device_name VARCHAR,
+                vendor VARCHAR,
+                site VARCHAR,
+                in_ifindex INTEGER,
+                in_if_name VARCHAR,
+                out_ifindex INTEGER,
+                out_if_name VARCHAR,
+                src_as BIGINT,
+                src_as_name VARCHAR,
+                dst_as BIGINT,
+                dst_as_name VARCHAR,
+                dst_as_category VARCHAR,
+                src_country VARCHAR,
+                dst_country VARCHAR,
+                dst_cloud VARCHAR,
+                dst_prefix24 VARCHAR,
+                application VARCHAR,
+                app_category VARCHAR,
+                flow_direction VARCHAR,
+                upstream_provider VARCHAR,
+                service_name VARCHAR,
+                packets BIGINT,
+                bytes BIGINT,
+                flow_count BIGINT
+            );
+            """)
+            try:
+                self._agg_1m_cols = [
+                    r[1] for r in self.con.execute("PRAGMA table_info(flows_1m_agg)").fetchall()
+                ]
+            except Exception:
+                self._agg_1m_cols = None
+
     def insert_flows(self, records: List[Dict[str, Any]]) -> int:
         if not records:
             return 0
@@ -229,21 +272,46 @@ class DuckDBStorageEngine(BaseStorageEngine):
         ]
 
         rows = []
+        agg_map: Dict[tuple, list] = {}
         for r in records:
             ts = _to_utc_naive(r.get("timestamp"))
+            dev_id = r.get("device_id", "unknown")
+            dev_name = r.get("device_name", "")
+            vendor = r.get("vendor", "Generic")
+            site = r.get("site", "Default")
+            in_ifindex = r.get("in_ifindex", 0)
+            in_if_name = r.get("in_if_name", "")
+            out_ifindex = r.get("out_ifindex", 0)
+            out_if_name = r.get("out_if_name", "")
+            dst_ip = r.get("dst_ip", "0.0.0.0")
+            src_as = r.get("src_as", 0)
+            src_as_name = r.get("src_as_name", "")
+            dst_as = r.get("dst_as", 0)
+            dst_as_name = r.get("dst_as_name", "")
+            dst_as_category = r.get("dst_as_category", "")
+            src_country = r.get("src_country", "UN")
+            dst_country = r.get("dst_country", "UN")
+            dst_cloud = r.get("dst_cloud", "Internet")
+            application = r.get("application", "Unknown")
+            app_category = r.get("app_category", "General")
+            flow_direction = r.get("flow_direction", "External")
+            upstream_provider = r.get("upstream_provider", "Default Transit")
+            service_name = r.get("service_name", "IPT")
+            packets = int(r.get("packets", 0))
+            bytes_v = int(r.get("bytes", 0))
 
             rows.append([
                 ts,
-                r.get("device_id", "unknown"),
-                r.get("device_name", ""),
-                r.get("vendor", "Generic"),
-                r.get("site", "Default"),
-                r.get("in_ifindex", 0),
-                r.get("in_if_name", ""),
-                r.get("out_ifindex", 0),
-                r.get("out_if_name", ""),
+                dev_id,
+                dev_name,
+                vendor,
+                site,
+                in_ifindex,
+                in_if_name,
+                out_ifindex,
+                out_if_name,
                 r.get("src_ip", "0.0.0.0"),
-                r.get("dst_ip", "0.0.0.0"),
+                dst_ip,
                 r.get("next_hop", "0.0.0.0"),
                 r.get("src_port", 0),
                 r.get("dst_port", 0),
@@ -253,33 +321,58 @@ class DuckDBStorageEngine(BaseStorageEngine):
                 r.get("dscp", 0),
                 r.get("dscp_name", "CS0"),
                 r.get("qos_class", "Normal"),
-                r.get("src_as", 0),
-                r.get("src_as_name", ""),
-                r.get("dst_as", 0),
-                r.get("dst_as_name", ""),
-                r.get("dst_as_category", ""),
-                r.get("src_country", "UN"),
+                src_as,
+                src_as_name,
+                dst_as,
+                dst_as_name,
+                dst_as_category,
+                src_country,
                 r.get("src_city", "Unknown"),
                 r.get("src_cloud", "Internet"),
                 float(r.get("src_lat", 0.0)),
                 float(r.get("src_lon", 0.0)),
-                r.get("dst_country", "UN"),
+                dst_country,
                 r.get("dst_city", "Unknown"),
-                r.get("dst_cloud", "Internet"),
+                dst_cloud,
                 float(r.get("dst_lat", 0.0)),
                 float(r.get("dst_lon", 0.0)),
-                r.get("application", "Unknown"),
-                r.get("app_category", "General"),
-                r.get("flow_direction", "External"),
-                r.get("upstream_provider", "Default Transit"),
-                r.get("service_name", "IPT"),
-                int(r.get("packets", 0)),
-                int(r.get("bytes", 0)),
+                application,
+                app_category,
+                flow_direction,
+                upstream_provider,
+                service_name,
+                packets,
+                bytes_v,
                 int(r.get("duration_ms", 0)),
                 int(r.get("sampling_rate", 1))
             ])
 
+            bucket_1m = ts.replace(second=0, microsecond=0)
+            dst_p24 = (dst_ip.rsplit(".", 1)[0] + ".0/24") if dst_ip.count(".") == 3 else dst_ip
+            agg_key = (
+                bucket_1m, dev_id, in_ifindex, out_ifindex,
+                src_as, dst_as, dst_p24, application, flow_direction
+            )
+            entry = agg_map.get(agg_key)
+            if entry is None:
+                agg_map[agg_key] = [
+                    bucket_1m, dev_id, dev_name, vendor, site,
+                    in_ifindex, in_if_name, out_ifindex, out_if_name,
+                    src_as, src_as_name, dst_as, dst_as_name, dst_as_category,
+                    src_country, dst_country, dst_cloud, dst_p24,
+                    application, app_category, flow_direction,
+                    upstream_provider, service_name,
+                    packets, bytes_v, 1
+                ]
+            else:
+                entry[23] += packets
+                entry[24] += bytes_v
+                entry[25] += 1
+
+        agg_rows = list(agg_map.values())
+
         with self._rwlock.write_lock():
+            inserted_raw = 0
             try:
                 if self._raw_flows_cols and self._raw_flows_cols != cols and len(self._raw_flows_cols) == len(cols):
                     col_idx = {c: i for i, c in enumerate(cols)}
@@ -293,17 +386,27 @@ class DuckDBStorageEngine(BaseStorageEngine):
                 appender = self.con.appender("raw_flows")
                 appender.append_rows(appender_rows)
                 appender.flush()
-                return len(rows)
+                inserted_raw = len(rows)
             except Exception as app_err:
                 logger.warning(f"DuckDB appender fallback to executemany: {app_err}")
                 try:
                     placeholders = ", ".join(["?"] * len(cols))
                     col_names = ", ".join(cols)
                     self.con.executemany(f"INSERT INTO raw_flows ({col_names}) VALUES ({placeholders})", rows)
-                    return len(rows)
+                    inserted_raw = len(rows)
                 except Exception as e:
                     logger.error(f"Error bulk inserting into DuckDB: {e}")
                     return 0
+
+            if agg_rows:
+                try:
+                    agg_app = self.con.appender("flows_1m_agg")
+                    agg_app.append_rows(agg_rows)
+                    agg_app.flush()
+                except Exception as agg_err:
+                    logger.warning(f"flows_1m_agg appender warning: {agg_err}")
+
+            return inserted_raw
 
     def insert_interface_history(self, records: List[Dict[str, Any]]) -> int:
         if not records or self.read_only:
@@ -374,6 +477,23 @@ class DuckDBStorageEngine(BaseStorageEngine):
                 ))
             except Exception as e:
                 logger.error(f"Failed to insert alert: {e}")
+
+    def prune_old_flows(self, raw_retention_hours: int = 6, agg_retention_days: int = 90) -> Dict[str, Any]:
+        """Trims aged raw_flows & rollup rows and checkpoints WAL to keep storage compact."""
+        if self.read_only:
+            return {"status": "SKIPPED"}
+        now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+        raw_cutoff = (now_utc - datetime.timedelta(hours=max(1, int(raw_retention_hours)))).strftime("%Y-%m-%d %H:%M:%S")
+        agg_cutoff = (now_utc - datetime.timedelta(days=max(1, int(agg_retention_days)))).strftime("%Y-%m-%d %H:%M:%S")
+        with self._rwlock.write_lock():
+            try:
+                self.con.execute(f"DELETE FROM raw_flows WHERE timestamp < TIMESTAMP '{raw_cutoff}';")
+                self.con.execute(f"DELETE FROM flows_1m_agg WHERE timestamp < TIMESTAMP '{agg_cutoff}';")
+                self.con.execute("CHECKPOINT;")
+                return {"status": "OK", "raw_cutoff": raw_cutoff, "agg_cutoff": agg_cutoff}
+            except Exception as e:
+                logger.error(f"Retention prune failed: {e}")
+                return {"status": "ERROR", "error": str(e)}
 
     def close(self):
         with self.lock:
