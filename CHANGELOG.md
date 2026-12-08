@@ -3,6 +3,13 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.9.1] - 2026-12-09
+
+### Changed
+- **Cleaner 4-Stage Sankey & Flow-Enabled Interface Filtering (`analytics/pattern_engine.py`, `ui/index.html`)**:
+  - Removed the `Application / Service` stage (`depth 4`) from the Sankey flow diagram and legend so Sankey displays the 4 core routing stages: `Source ASN / Entity -> Router / Switch -> Interface (ifAlias) -> Destination Prefix`.
+  - Filtered Sankey interfaces to active NetFlow/NetStream-enabled interfaces only (`in_ifindex > 0`, `SUM(bytes) > 0`, and per-device `>=2` flows & `>=0.2%` device share on multi-flow datasets while always keeping each device's primary interface), excluding `ifIndex=0` and stray/bycatch subinterfaces.
+
 ## [2.9.0] - 2026-12-08
 
 ### Added & Improved
