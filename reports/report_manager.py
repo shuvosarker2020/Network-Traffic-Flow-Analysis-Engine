@@ -221,6 +221,8 @@ class ReportManager:
         top_asns = run.get("results", {}).get("top_asns", [])
         top_convs = run.get("results", {}).get("top_conversations", [])
         top_ifs = run.get("results", {}).get("top_interfaces", [])
+        top_p2p = run.get("results", {}).get("top_prefix_to_prefix", [])
+        top_p2if = run.get("results", {}).get("top_prefix_to_interface", [])
         conds = run.get("conditions", {})
 
         conds_badges = "".join([
@@ -252,6 +254,21 @@ class ReportManager:
             f"<td style='padding:8px; border-bottom:1px solid #1e293b; text-align:right; color:#f59e0b; font-weight:bold;'>{i.get('utilization_pct', 0)}%</td></tr>"
             for i in top_ifs[:15]
         ]) or "<tr><td colspan='6' style='padding:12px; text-align:center; color:#64748b;'>No interface utilization data in subset</td></tr>"
+
+        p2p_rows = "".join([
+            f"<tr><td style='padding:8px; border-bottom:1px solid #1e293b; color:#38bdf8; font-family:monospace;'>{p.get('src_prefix')}</td>"
+            f"<td style='padding:8px; border-bottom:1px solid #1e293b; color:#60a5fa; font-family:monospace;'>{p.get('dst_prefix')}</td>"
+            f"<td style='padding:8px; border-bottom:1px solid #1e293b; text-align:right; color:#10b981; font-weight:bold;'>{p.get('mbps')} Mbps</td></tr>"
+            for p in top_p2p[:10]
+        ]) or "<tr><td colspan='3' style='padding:12px; text-align:center; color:#64748b;'>No prefix-to-prefix traffic in subset</td></tr>"
+
+        p2if_rows = "".join([
+            f"<tr><td style='padding:8px; border-bottom:1px solid #1e293b; color:#60a5fa; font-family:monospace;'>{p.get('dst_prefix')}</td>"
+            f"<td style='padding:8px; border-bottom:1px solid #1e293b; color:#38bdf8; font-family:monospace;'>{p.get('in_if_name')} ({p.get('if_alias') or '-'})</td>"
+            f"<td style='padding:8px; border-bottom:1px solid #1e293b; color:#e2e8f0;'>{p.get('device_name')}</td>"
+            f"<td style='padding:8px; border-bottom:1px solid #1e293b; text-align:right; color:#10b981; font-weight:bold;'>{p.get('mbps')} Mbps</td></tr>"
+            for p in top_p2if[:12]
+        ]) or "<tr><td colspan='4' style='padding:12px; text-align:center; color:#64748b;'>No prefix-to-interface traffic in subset</td></tr>"
 
         html = f"""
         <!DOCTYPE html>
@@ -324,6 +341,37 @@ class ReportManager:
                     </tr>
                   </thead>
                   <tbody>{asn_rows}</tbody>
+                </table>
+              </div>
+
+              <!-- Prefix-to-Prefix Matrix -->
+              <div class="card">
+                <div class="card-header">Prefix-to-Prefix Traffic Matrix (/24)</div>
+                <table>
+                  <thead>
+                    <tr style="text-align: left; color: #94a3b8; border-bottom: 1px solid #1e293b;">
+                      <th style="padding: 8px;">Source Prefix</th>
+                      <th style="padding: 8px;">Destination Prefix</th>
+                      <th style="padding: 8px; text-align: right;">Throughput</th>
+                    </tr>
+                  </thead>
+                  <tbody>{p2p_rows}</tbody>
+                </table>
+              </div>
+
+              <!-- Prefix to Interface to Device -->
+              <div class="card">
+                <div class="card-header">Prefix &rarr; Interface &rarr; Device Breakdown</div>
+                <table>
+                  <thead>
+                    <tr style="text-align: left; color: #94a3b8; border-bottom: 1px solid #1e293b;">
+                      <th style="padding: 8px;">Destination Prefix</th>
+                      <th style="padding: 8px;">Interface (ifAlias)</th>
+                      <th style="padding: 8px;">Device</th>
+                      <th style="padding: 8px; text-align: right;">Throughput</th>
+                    </tr>
+                  </thead>
+                  <tbody>{p2if_rows}</tbody>
                 </table>
               </div>
 
@@ -413,6 +461,25 @@ class ReportManager:
                 iface.get("snmp_in_mbps", 0),
                 iface.get("snmp_out_mbps", 0),
                 iface.get("utilization_pct", 0),
+            ])
+
+        writer.writerow([])
+        writer.writerow(["=== Prefix-to-Prefix Matrix (/24) ==="])
+        writer.writerow(["Source Prefix", "Destination Prefix", "Mbps", "Packets"])
+        for p in run.get("results", {}).get("top_prefix_to_prefix", []):
+            writer.writerow([p.get("src_prefix"), p.get("dst_prefix"), p.get("mbps", 0), p.get("packets", 0)])
+
+        writer.writerow([])
+        writer.writerow(["=== Prefix -> Interface -> Device ==="])
+        writer.writerow(["Destination Prefix", "Interface", "Interface Description", "Device Hostname", "Mbps", "Packets"])
+        for pif in run.get("results", {}).get("top_prefix_to_interface", []):
+            writer.writerow([
+                pif.get("dst_prefix"),
+                pif.get("in_if_name"),
+                pif.get("if_alias", ""),
+                pif.get("device_name"),
+                pif.get("mbps", 0),
+                pif.get("packets", 0),
             ])
 
         return output.getvalue()

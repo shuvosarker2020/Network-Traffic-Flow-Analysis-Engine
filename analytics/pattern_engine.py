@@ -183,11 +183,17 @@ class TrafficPatternEngine:
         time_clause, _, _, _, _ = self.parse_time_bounds(criteria, default_minutes=minutes)
         clauses = [time_clause]
 
-        # 1. ASN Filters (Source, Destination, or ASN-to-ASN)
-        if criteria.get("src_as"):
-            clauses.append(f"src_as = {int(criteria['src_as'])}")
-        if criteria.get("dst_as"):
-            clauses.append(f"dst_as = {int(criteria['dst_as'])}")
+        # 1. ASN Filters (Source, Destination, or ASN-to-ASN - supports numeric AS, 'AS15169', or AS name)
+        for key_name, num_col, name_col in (("src_as", "src_as", "src_as_name"), ("dst_as", "dst_as", "dst_as_name")):
+            raw_val = criteria.get(key_name)
+            if raw_val:
+                s_val = str(raw_val).strip()
+                num_cand = s_val[2:].strip() if s_val.upper().startswith("AS") and s_val[2:].strip().isdigit() else s_val
+                if num_cand.isdigit():
+                    clauses.append(f"{num_col} = {int(num_cand)}")
+                else:
+                    safe_as = s_val.replace("'", "''").lower()
+                    clauses.append(f"LOWER({name_col}) LIKE '%{safe_as}%'")
 
         # 2. Specific IP Filters
         if criteria.get("src_ip"):
@@ -223,11 +229,35 @@ class TrafficPatternEngine:
         if criteria.get("device_id"):
             clauses.append(f"device_id = '{criteria['device_id'].strip()}'")
         if criteria.get("device_name"):
+            from enrichment.snmp_cache import snmp_cache
             dev_q = str(criteria["device_name"]).strip().replace("'", "''").lower()
-            clauses.append(f"LOWER(device_name) LIKE '%{dev_q}%'")
+            matched_dev_ids = [
+                f"'{did.replace(chr(39), chr(39)*2)}'"
+                for did, dmeta in snmp_cache.devices.items()
+                if dev_q in str(dmeta.get("hostname", "")).lower() or dev_q in str(dmeta.get("ip", "")).lower() or dev_q == str(did).lower()
+            ]
+            if matched_dev_ids:
+                clauses.append(f"(device_id IN ({', '.join(matched_dev_ids[:50])}) OR LOWER(device_name) LIKE '%{dev_q}%')")
+            else:
+                clauses.append(f"LOWER(device_name) LIKE '%{dev_q}%'")
         if criteria.get("in_if_name"):
-            if_q = str(criteria["in_if_name"]).strip().replace("'", "''").lower()
-            clauses.append(f"LOWER(in_if_name) LIKE '%{if_q}%'")
+            from enrichment.snmp_cache import snmp_cache
+            if_q = str(criteria["in_if_name"]).strip().lower()
+            safe_if = if_q.replace("'", "''")
+            matched_if_pairs = []
+            for k, meta in snmp_cache.interfaces.items():
+                name = str(meta.get("name", "")).lower()
+                alias = str(meta.get("alias", "")).lower()
+                if if_q in name or if_q in alias:
+                    dev_id = meta.get("device_id") or snmp_cache.device_by_ip.get(meta.get("device_ip", ""), {}).get("device_id")
+                    if_idx = meta.get("if_index")
+                    if dev_id and if_idx is not None:
+                        matched_if_pairs.append(f"(device_id = '{dev_id}' AND in_ifindex = {int(if_idx)})")
+            if matched_if_pairs:
+                or_clause = " OR ".join(matched_if_pairs[:100])
+                clauses.append(f"({or_clause} OR LOWER(in_if_name) LIKE '%{safe_if}%')")
+            else:
+                clauses.append(f"LOWER(in_if_name) LIKE '%{safe_if}%'")
         if criteria.get("out_if_name"):
             out_q = str(criteria["out_if_name"]).strip().replace("'", "''").lower()
             clauses.append(f"LOWER(out_if_name) LIKE '%{out_q}%'")
@@ -411,6 +441,56 @@ class TrafficPatternEngine:
             iface["snmp_in_mbps"] = snmp_in_mbps
             iface["snmp_out_mbps"] = float(meta.get("snmp_out_mbps") or 0.0)
 
+        # 5b. Prefix-to-Prefix (/24 -> /24) bounded Top-N Matrix
+        sql_pfx_to_pfx = f"""
+        WITH top_raw AS (
+            SELECT src_ip, dst_ip, bytes, packets
+            FROM raw_flows
+            WHERE {where_clause}
+            ORDER BY bytes DESC
+            LIMIT 50000
+        )
+        SELECT
+            (split_part(src_ip, '.', 1) || '.' || split_part(src_ip, '.', 2) || '.' || split_part(src_ip, '.', 3) || '.0/24') AS src_prefix,
+            (split_part(dst_ip, '.', 1) || '.' || split_part(dst_ip, '.', 2) || '.' || split_part(dst_ip, '.', 3) || '.0/24') AS dst_prefix,
+            SUM(bytes) AS bytes,
+            ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
+            SUM(packets) AS packets,
+            COUNT(*) AS flow_count
+        FROM top_raw
+        GROUP BY src_prefix, dst_prefix
+        ORDER BY bytes DESC
+        LIMIT 15;
+        """
+        top_prefix_to_prefix = self.storage.query(sql_pfx_to_pfx)
+
+        # 5c. Prefix -> Interface -> Device Matrix (uses flows_1m_agg fast path when available)
+        dst_p24_col = "dst_prefix24" if use_agg else "(split_part(dst_ip, '.', 1) || '.' || split_part(dst_ip, '.', 2) || '.' || split_part(dst_ip, '.', 3) || '.0/24')"
+        sql_pfx_to_if = f"""
+        SELECT
+            {dst_p24_col} AS dst_prefix,
+            device_id,
+            MAX(device_name) AS device_name,
+            in_ifindex,
+            MAX(in_if_name) AS in_if_name,
+            SUM(bytes) AS bytes,
+            ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
+            SUM(packets) AS packets
+        FROM {src_table}
+        WHERE {where_clause}
+        GROUP BY dst_prefix, device_id, in_ifindex
+        ORDER BY bytes DESC
+        LIMIT 20;
+        """
+        top_prefix_to_interface = self.storage.query(sql_pfx_to_if)
+        for pif in top_prefix_to_interface:
+            dev = snmp_cache.devices.get(pif.get("device_id", ""), {})
+            dev_ip = dev.get("ip", "0.0.0.0")
+            meta = snmp_cache.get_interface(dev_ip, int(pif.get("in_ifindex") or 0))
+            pif["device_name"] = dev.get("hostname") or pif.get("device_name") or pif.get("device_id")
+            pif["in_if_name"] = meta.get("name") or pif.get("in_if_name") or f"if-{pif.get('in_ifindex', 0)}"
+            pif["if_alias"] = (meta.get("alias") or "").strip()
+
         # 6-8. Country, Application & Upstream Breakdown (skipped in lightweight UI mode)
         top_countries = []
         top_apps = []
@@ -471,6 +551,8 @@ class TrafficPatternEngine:
             "top_asns": top_asns,
             "top_conversations": top_conversations,
             "top_interfaces": top_interfaces,
+            "top_prefix_to_prefix": top_prefix_to_prefix,
+            "top_prefix_to_interface": top_prefix_to_interface,
             "top_countries": top_countries,
             "top_applications": top_apps,
             "top_upstreams": top_upstreams

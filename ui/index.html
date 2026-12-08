@@ -701,14 +701,35 @@
               </div>
             </div>
 
-            <!-- VIEW 1: SANKEY FLOW DIAGRAM (Attached Pic Layout) -->
+            <!-- DRILLDOWN BREADCRUMB BAR -->
+            <div id="pat-drilldown-banner" class="hidden mb-3 px-3.5 py-2.5 rounded-lg bg-cyan-950/50 border border-cyan-500/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-cyan-300 font-bold flex items-center space-x-1.5">
+                  <i class="fa-solid fa-crosshairs"></i>
+                  <span>Active Drilldown:</span>
+                </span>
+                <div id="pat-drilldown-chips" class="flex flex-wrap items-center gap-1.5 font-mono"></div>
+              </div>
+              <div class="flex items-center space-x-2">
+                <button onclick="openCreateReportModalWithCurrentFilters()" class="px-2.5 py-1 rounded bg-emerald-600/80 hover:bg-emerald-500 text-white font-semibold text-[11px] flex items-center space-x-1 transition">
+                  <i class="fa-solid fa-file-export"></i>
+                  <span>Create Filtered Report</span>
+                </button>
+                <button onclick="clearSankeyDrilldown()" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 font-semibold text-[11px] flex items-center space-x-1 transition">
+                  <i class="fa-solid fa-rotate-left text-rose-400"></i>
+                  <span>Reset Drilldown</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- VIEW 1: SANKEY FLOW DIAGRAM (Interactive Click-to-Drilldown) -->
             <div id="view-sankey-container" class="space-y-2">
               <div class="grid grid-cols-2 md:grid-cols-5 gap-2 px-3 py-2 bg-slate-900/90 rounded-lg border border-slate-800 text-[11px] font-mono">
-                <div class="flex items-center space-x-1.5 text-slate-300"><span class="w-2.5 h-2.5 rounded-full bg-red-500 shadow-sm shadow-red-500/50"></span><span class="font-bold">1. CDN Provider</span></div>
-                <div class="flex items-center space-x-1.5 text-slate-300"><span class="w-2.5 h-2.5 rounded-full bg-teal-400 shadow-sm shadow-teal-400/50"></span><span class="font-bold">2. Interconnect</span></div>
-                <div class="flex items-center space-x-1.5 text-slate-300"><span class="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-sm shadow-emerald-400/50"></span><span class="font-bold">3. Ingress PoP</span></div>
-                <div class="flex items-center space-x-1.5 text-slate-300"><span class="w-2.5 h-2.5 rounded-full bg-blue-500 shadow-sm shadow-blue-500/50"></span><span class="font-bold">4. Egress PoP</span></div>
-                <div class="flex items-center space-x-1.5 text-slate-300 col-span-2 md:col-span-1"><span class="w-2.5 h-2.5 rounded-full bg-pink-500 shadow-sm shadow-pink-500/50"></span><span class="font-bold">5. Destination Prefix</span></div>
+                <div class="flex items-center space-x-1.5 text-slate-300"><span class="w-2.5 h-2.5 rounded-full bg-red-500 shadow-sm shadow-red-500/50"></span><span class="font-bold">1. Source ASN / Entity</span></div>
+                <div class="flex items-center space-x-1.5 text-slate-300"><span class="w-2.5 h-2.5 rounded-full bg-teal-400 shadow-sm shadow-teal-400/50"></span><span class="font-bold">2. Router / Switch</span></div>
+                <div class="flex items-center space-x-1.5 text-slate-300"><span class="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-sm shadow-emerald-400/50"></span><span class="font-bold">3. Interface (ifAlias)</span></div>
+                <div class="flex items-center space-x-1.5 text-slate-300"><span class="w-2.5 h-2.5 rounded-full bg-blue-500 shadow-sm shadow-blue-500/50"></span><span class="font-bold">4. Destination Prefix</span></div>
+                <div class="flex items-center space-x-1.5 text-slate-300 col-span-2 md:col-span-1"><span class="w-2.5 h-2.5 rounded-full bg-pink-500 shadow-sm shadow-pink-500/50"></span><span class="font-bold">5. Application</span></div>
               </div>
               <div id="chart-pattern-sankey" class="w-full h-[580px]"></div>
             </div>
@@ -822,6 +843,52 @@
                   </thead>
                   <tbody id="table-pattern-interfaces" class="divide-y divide-slate-800/60 font-mono">
                     <tr><td colspan="3" class="py-3 text-center text-slate-500">Run query to view interface flows...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Two Column: Prefix-to-Prefix & Prefix -> Interface -> Device -->
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-4">
+            <div class="glass-card p-4 rounded-xl">
+              <div class="flex items-center justify-between mb-2">
+                <h3 class="text-sm font-semibold text-white">Prefix-to-Prefix Routing Matrix (/24)</h3>
+                <span class="text-[10px] text-slate-400 font-mono">Click row to filter</span>
+              </div>
+              <div class="overflow-x-auto max-h-56 overflow-y-auto">
+                <table class="w-full text-left text-xs">
+                  <thead class="sticky top-0 bg-slate-900">
+                    <tr class="text-slate-400 border-b border-slate-800">
+                      <th class="pb-1.5">Source Prefix</th>
+                      <th class="pb-1.5">Destination Prefix</th>
+                      <th class="pb-1.5 text-right">Throughput</th>
+                    </tr>
+                  </thead>
+                  <tbody id="table-pattern-prefix-matrix" class="divide-y divide-slate-800/60 font-mono">
+                    <tr><td colspan="3" class="py-3 text-center text-slate-500">Run query or click Sankey node...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="glass-card p-4 rounded-xl">
+              <div class="flex items-center justify-between mb-2">
+                <h3 class="text-sm font-semibold text-white">Prefix &rarr; Interface &rarr; Device</h3>
+                <span class="text-[10px] text-slate-400 font-mono">Click row to filter</span>
+              </div>
+              <div class="overflow-x-auto max-h-56 overflow-y-auto">
+                <table class="w-full text-left text-xs">
+                  <thead class="sticky top-0 bg-slate-900">
+                    <tr class="text-slate-400 border-b border-slate-800">
+                      <th class="pb-1.5">Destination Prefix</th>
+                      <th class="pb-1.5">Interface (ifAlias)</th>
+                      <th class="pb-1.5">Device</th>
+                      <th class="pb-1.5 text-right">Throughput</th>
+                    </tr>
+                  </thead>
+                  <tbody id="table-pattern-prefix-iface" class="divide-y divide-slate-800/60 font-mono">
+                    <tr><td colspan="4" class="py-3 text-center text-slate-500">Run query or click Sankey node...</td></tr>
                   </tbody>
                 </table>
               </div>

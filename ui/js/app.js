@@ -1531,29 +1531,62 @@ async function executePatternQuery() {
     // Render Active Graph View (Sankey, Bar, Table, Area, Treemap, Sunburst)
     renderActiveGraphView();
 
-    // Update Matched ASNs
+    // Update Matched ASNs (clickable to filter)
     const asnTbody = document.getElementById('table-pattern-asns');
     if (asnTbody) {
       asnTbody.innerHTML = (data.top_asns || []).map(a => `
-        <tr class="hover:bg-slate-800/40">
+        <tr onclick="drilldownByFilter('pat-src-as', '${a.src_as}')" class="hover:bg-slate-800/60 cursor-pointer transition" title="Click to filter by AS${a.src_as}">
           <td class="py-2 text-slate-300">AS${a.src_as} (${a.src_as_name})</td>
           <td class="py-2 text-cyan-400 font-bold">AS${a.dst_as} (${a.dst_as_name})</td>
-          <td class="py-2 text-right text-emerald-400 font-bold">${a.mbps} Mbps</td>
+          <td class="py-2 text-right text-emerald-400 font-bold">${Number(a.mbps || 0).toLocaleString()} Mbps</td>
         </tr>
       `).join('') || '<tr><td colspan="3" class="py-3 text-center text-slate-500">No matching ASNs in filter</td></tr>';
     }
 
-    // Update Matched Interfaces
+    // Update Matched Interfaces (clickable to filter)
     const ifTbody = document.getElementById('table-pattern-interfaces');
     if (ifTbody) {
-      ifTbody.innerHTML = (data.top_interfaces || []).map(i => `
-        <tr class="hover:bg-slate-800/40">
+      ifTbody.innerHTML = (data.top_interfaces || []).map(i => {
+        const safeDev = String(i.device_name || '').replace(/'/g, "\\'");
+        const safeIf = String(i.in_if_name || '').replace(/'/g, "\\'");
+        return `
+        <tr onclick="drilldownDeviceInterface('${safeDev}', '${safeIf}')" class="hover:bg-slate-800/60 cursor-pointer transition" title="Click to drill down to ${i.device_name} / ${i.in_if_name}">
           <td class="py-2 text-slate-200">${i.device_name}</td>
-          <td class="py-2 text-cyan-400 font-bold">${i.in_if_name || 'N/A'}</td>
-          <td class="py-2 text-right text-emerald-400 font-bold">${i.mbps} Mbps</td>
-        </tr>
-      `).join('') || '<tr><td colspan="3" class="py-3 text-center text-slate-500">No matching interfaces in filter</td></tr>';
+          <td class="py-2 text-cyan-400 font-bold">${i.in_if_name || 'N/A'} <span class="text-slate-400 text-[10px]">${i.if_alias ? '(' + i.if_alias + ')' : ''}</span></td>
+          <td class="py-2 text-right text-emerald-400 font-bold">${Number(i.mbps || 0).toLocaleString()} Mbps</td>
+        </tr>`;
+      }).join('') || '<tr><td colspan="3" class="py-3 text-center text-slate-500">No matching interfaces in filter</td></tr>';
     }
+
+    // Update Prefix-to-Prefix Matrix (clickable)
+    const p2pTbody = document.getElementById('table-pattern-prefix-matrix');
+    if (p2pTbody) {
+      p2pTbody.innerHTML = (data.top_prefix_to_prefix || []).map(p => `
+        <tr onclick="drilldownByFilter('pat-dst-prefix', '${p.dst_prefix}')" class="hover:bg-slate-800/60 cursor-pointer transition" title="Click to filter by ${p.dst_prefix}">
+          <td class="py-2 text-cyan-400">${p.src_prefix}</td>
+          <td class="py-2 text-blue-400 font-bold">${p.dst_prefix}</td>
+          <td class="py-2 text-right text-emerald-400 font-bold">${Number(p.mbps || 0).toLocaleString()} Mbps</td>
+        </tr>
+      `).join('') || '<tr><td colspan="3" class="py-3 text-center text-slate-500">No matching prefix-to-prefix flows</td></tr>';
+    }
+
+    // Update Prefix -> Interface -> Device Matrix (clickable)
+    const p2ifTbody = document.getElementById('table-pattern-prefix-iface');
+    if (p2ifTbody) {
+      p2ifTbody.innerHTML = (data.top_prefix_to_interface || []).map(pif => {
+        const safeDev = String(pif.device_name || '').replace(/'/g, "\\'");
+        const safeIf = String(pif.in_if_name || '').replace(/'/g, "\\'");
+        return `
+        <tr onclick="drilldownPrefixIface('${pif.dst_prefix}', '${safeDev}', '${safeIf}')" class="hover:bg-slate-800/60 cursor-pointer transition" title="Click to drill down to ${pif.dst_prefix} on ${pif.in_if_name}">
+          <td class="py-2 text-blue-400 font-bold">${pif.dst_prefix}</td>
+          <td class="py-2 text-cyan-400">${pif.in_if_name} <span class="text-slate-400 text-[10px]">${pif.if_alias ? '(' + pif.if_alias + ')' : ''}</span></td>
+          <td class="py-2 text-slate-200">${pif.device_name}</td>
+          <td class="py-2 text-right text-emerald-400 font-bold">${Number(pif.mbps || 0).toLocaleString()} Mbps</td>
+        </tr>`;
+      }).join('') || '<tr><td colspan="4" class="py-3 text-center text-slate-500">No matching prefix-to-interface flows</td></tr>';
+    }
+
+    updateDrilldownBanner();
 
     // Update Conversations
     const convTbody = document.getElementById('table-pattern-conversations');
@@ -1604,7 +1637,130 @@ function resetPatternFilters() {
   currentPatternPreset = 'DYNAMIC';
   const badge = document.getElementById('active-view-badge');
   if (badge) badge.innerHTML = '<i class="fa-solid fa-diagram-project text-cyan-400"></i><span>Dynamic Multi-Condition Flow Visualization</span>';
+  updateDrilldownBanner();
   executePatternQuery();
+}
+
+function applySankeyStageFilter(depth, rawDisplay) {
+  if (!rawDisplay) return false;
+  const val = String(rawDisplay).trim();
+  if (val.startsWith('Other ') || val === 'Mixed / Long-Tail') return false;
+
+  if (depth === 0) {
+    const el = document.getElementById('pat-src-as');
+    if (el) el.value = val;
+    return true;
+  }
+  if (depth === 1) {
+    const el = document.getElementById('pat-device-name');
+    if (el) el.value = val;
+    return true;
+  }
+  if (depth === 2) {
+    const ifName = val.includes(' (') ? val.split(' (')[0].trim() : val;
+    const el = document.getElementById('pat-in-if');
+    if (el) el.value = ifName;
+    return true;
+  }
+  if (depth === 3) {
+    const el = document.getElementById('pat-dst-prefix');
+    if (el) el.value = val;
+    return true;
+  }
+  if (depth === 4) {
+    const appSel = document.getElementById('pat-app');
+    if (appSel) {
+      const target = val.toLowerCase();
+      let matched = '';
+      Array.from(appSel.options).forEach(opt => {
+        if (opt.value && (opt.value.toLowerCase() === target || opt.text.toLowerCase().includes(target) || target.includes(opt.value.toLowerCase()))) {
+          matched = opt.value;
+        }
+      });
+      if (matched) appSel.value = matched;
+    }
+    return true;
+  }
+  return false;
+}
+
+window.handleSankeyDrilldown = function(payload) {
+  if (!payload) return;
+  let applied = false;
+  if (payload.type === 'node') {
+    applied = applySankeyStageFilter(payload.depth, payload.display);
+  } else if (payload.type === 'edge') {
+    const a = applySankeyStageFilter(payload.sourceDepth, payload.sourceDisplay);
+    const b = applySankeyStageFilter(payload.targetDepth, payload.targetDisplay);
+    applied = a || b;
+  }
+  if (applied) {
+    showToast('Sankey drilldown filter applied — loading ASN, Prefix & Interface details');
+    executePatternQuery();
+  }
+};
+
+function drilldownByFilter(inputId, value) {
+  const el = document.getElementById(inputId);
+  if (el) el.value = value || '';
+  executePatternQuery();
+}
+
+function drilldownDeviceInterface(deviceName, ifName) {
+  const devEl = document.getElementById('pat-device-name');
+  const ifEl = document.getElementById('pat-in-if');
+  if (devEl && deviceName) devEl.value = deviceName;
+  if (ifEl && ifName) ifEl.value = ifName;
+  executePatternQuery();
+}
+
+function drilldownPrefixIface(dstPrefix, deviceName, ifName) {
+  const pfxEl = document.getElementById('pat-dst-prefix');
+  const devEl = document.getElementById('pat-device-name');
+  const ifEl = document.getElementById('pat-in-if');
+  if (pfxEl && dstPrefix) pfxEl.value = dstPrefix;
+  if (devEl && deviceName) devEl.value = deviceName;
+  if (ifEl && ifName) ifEl.value = ifName;
+  executePatternQuery();
+}
+
+function updateDrilldownBanner() {
+  const banner = document.getElementById('pat-drilldown-banner');
+  const chipsEl = document.getElementById('pat-drilldown-chips');
+  if (!banner || !chipsEl) return;
+
+  const fields = [
+    ['Src AS', 'pat-src-as'],
+    ['Dst AS', 'pat-dst-as'],
+    ['Src Prefix', 'pat-src-prefix'],
+    ['Dst Prefix', 'pat-dst-prefix'],
+    ['Device', 'pat-device-name'],
+    ['Interface', 'pat-in-if'],
+    ['ifAlias', 'pat-if-desc'],
+    ['App', 'pat-app'],
+  ];
+  const active = fields
+    .map(([label, id]) => ({ label, id, val: document.getElementById(id)?.value.trim() || '' }))
+    .filter(x => x.val);
+
+  if (!active.length) {
+    banner.classList.add('hidden');
+    chipsEl.innerHTML = '';
+    return;
+  }
+
+  chipsEl.innerHTML = active.map(x => `
+    <span class="px-2 py-0.5 rounded bg-slate-900 border border-cyan-500/40 text-cyan-200 flex items-center space-x-1">
+      <span class="text-slate-400">${x.label}:</span>
+      <b>${x.val}</b>
+      <button onclick="drilldownByFilter('${x.id}', '')" class="ml-1 text-slate-400 hover:text-rose-400" title="Remove filter">&times;</button>
+    </span>
+  `).join('');
+  banner.classList.remove('hidden');
+}
+
+function clearSankeyDrilldown() {
+  resetPatternFilters();
 }
 
 // ================= TRAFFIC PATTERN COMPARISON STUDIO (DoD, WoW, MoM) =================

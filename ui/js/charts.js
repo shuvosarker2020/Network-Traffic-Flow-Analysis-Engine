@@ -443,6 +443,7 @@ function renderSankeyChart(nodes, links, viewName) {
             <div class="text-slate-400 font-semibold mb-1">Flow Link</div>
             <div class="text-white font-mono text-sm">${sName} <span class="text-cyan-400">➔</span> ${tName}</div>
             <div class="mt-2 text-cyan-400 font-bold">${params.data.value.toLocaleString()} Mbps</div>
+            <div class="mt-1 text-[10px] text-slate-400">Click link to drill down</div>
           </div>`;
         } else {
           const displayName = (params.data.display || params.data.name).replace(/^\d+::/, '').replace(/ \((Entry|Exit)\)/, '');
@@ -451,6 +452,7 @@ function renderSankeyChart(nodes, links, viewName) {
             <div class="text-slate-400 font-semibold">${stageName}</div>
             <div class="text-white font-mono text-sm font-bold">${displayName}</div>
             <div class="mt-1 text-emerald-400 font-bold">Aggregated: ${(params.value || 0).toLocaleString()} Mbps</div>
+            <div class="mt-1 text-[10px] text-cyan-300">Click node to filter &amp; inspect ASN / Prefix / Interface details</div>
           </div>`;
         }
       }
@@ -490,6 +492,28 @@ function renderSankeyChart(nodes, links, viewName) {
     }]
   };
   chartSankey.setOption(option, true);
+  chartSankey.off('click');
+  chartSankey.on('click', function(params) {
+    if (typeof window.handleSankeyDrilldown !== 'function') return;
+    if (params.dataType === 'node' && params.data) {
+      const rawName = String(params.data.name || '');
+      const depth = typeof params.data.depth === 'number' ? params.data.depth : parseInt(rawName.split('::')[0], 10);
+      const display = String(params.data.display || rawName.replace(/^\d+::/, '')).trim();
+      window.handleSankeyDrilldown({ type: 'node', depth, display });
+    } else if (params.dataType === 'edge' && params.data) {
+      const sRaw = String(params.data.source || '');
+      const tRaw = String(params.data.target || '');
+      const sParts = sRaw.split('::');
+      const tParts = tRaw.split('::');
+      window.handleSankeyDrilldown({
+        type: 'edge',
+        sourceDepth: parseInt(sParts[0], 10),
+        sourceDisplay: sParts.slice(1).join('::'),
+        targetDepth: parseInt(tParts[0], 10),
+        targetDisplay: tParts.slice(1).join('::')
+      });
+    }
+  });
   chartSankey.resize();
 }
 

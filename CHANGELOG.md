@@ -3,6 +3,17 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.9.0] - 2026-12-08
+
+### Added & Improved
+- **Interactive Sankey Click-to-Drilldown (`ui/js/charts.js`, `ui/js/app.js`, `ui/index.html`)**:
+  - Clicking any Sankey node or link (Source ASN/Provider, Router/Switch, Interface `ifAlias`, Destination Prefix, or Application) automatically populates the corresponding Pattern Studio filter, displays an active Drilldown Breadcrumb Bar (with one-click **Create Filtered Report** and **Reset Drilldown**), and updates all graphs and tables.
+  - Updated Sankey stage legend labels to match the actual 5 stages (`Source ASN / Entity`, `Router / Switch`, `Interface (ifAlias)`, `Destination Prefix`, `Application`).
+- **Prefix-to-Prefix & Prefix -> Interface -> Device Matrices (`analytics/pattern_engine.py`, `reports/report_manager.py`)**:
+  - Added `top_prefix_to_prefix` (`/24 -> /24` bounded Top-N) and `top_prefix_to_interface` (`Prefix -> Interface (ifAlias) -> Device`) to Pattern Studio and to HTML/CSV Reports.
+  - Made rows in ASN-to-ASN, Device & Interface, Prefix-to-Prefix, and Prefix-to-Interface-to-Device tables clickable for instant drilldown.
+  - Enhanced `build_where_clause()` in `TrafficPatternEngine` so `src_as`/`dst_as` accept AS names (e.g. `Google LLC`) as well as numeric ASNs, and `device_name`/`in_if_name` resolve SNMP-cached hostnames and interface names/aliases cleanly.
+
 ## [2.8.3] - 2026-12-08
 
 ### Fixed
