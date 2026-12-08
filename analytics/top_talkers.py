@@ -22,8 +22,8 @@ class TopTalkersAnalyzer:
             COALESCE(SUM(packets), 0) AS total_packets,
             COUNT(*) AS total_flows,
             COUNT(DISTINCT device_id) AS active_devices,
-            COUNT(DISTINCT src_ip) AS unique_sources,
-            COUNT(DISTINCT dst_ip) AS unique_destinations,
+            APPROX_COUNT_DISTINCT(src_ip) AS unique_sources,
+            APPROX_COUNT_DISTINCT(dst_ip) AS unique_destinations,
             GREATEST(60.0, LEAST({max_sec}.0, COALESCE(EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp))), {max_sec}.0))) AS span_sec
         FROM raw_flows
         WHERE timestamp >= {cutoff};

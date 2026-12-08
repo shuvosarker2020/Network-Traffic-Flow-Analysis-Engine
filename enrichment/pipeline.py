@@ -4,7 +4,8 @@ Applies contextual GeoIP, SNMP interface metadata, BGP ASN, Application classifi
 and East-West flow direction tagging to flow records.
 """
 
-from typing import List, Dict, Any
+import time
+from typing import List, Dict, Any, Optional
 from enrichment.geoip import geoip_resolver
 from enrichment.snmp_cache import snmp_cache
 from enrichment.application import classify_application, classify_dscp
@@ -12,7 +13,7 @@ from enrichment.rfc1918 import classify_flow_direction
 from enrichment.bgp_asn import asn_analyzer
 from analytics.upstream_manager import upstream_manager
 
-def enrich_flow_record(rec: Dict[str, Any]) -> Dict[str, Any]:
+def enrich_flow_record(rec: Dict[str, Any], now_ts: Optional[int] = None) -> Dict[str, Any]:
     exporter_ip = rec.get("exporter_ip", "0.0.0.0")
     src_ip = rec.get("src_ip", "0.0.0.0")
     dst_ip = rec.get("dst_ip", "0.0.0.0")
@@ -24,7 +25,7 @@ def enrich_flow_record(rec: Dict[str, Any]) -> Dict[str, Any]:
     dscp_val = rec.get("dscp", 0)
 
     # 1. Device Metadata
-    dev = snmp_cache.get_device(exporter_ip)
+    dev = snmp_cache.get_device(exporter_ip, now_ts=now_ts)
     if dev:
         rec["device_id"] = dev["device_id"]
         rec["device_name"] = dev["hostname"]
@@ -104,4 +105,5 @@ def enrich_flow_record(rec: Dict[str, Any]) -> Dict[str, Any]:
     return rec
 
 def enrich_batch(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    return [enrich_flow_record(r) for r in records]
+    now_ts = int(time.time())
+    return [enrich_flow_record(r, now_ts=now_ts) for r in records]

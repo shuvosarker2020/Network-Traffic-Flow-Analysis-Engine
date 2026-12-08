@@ -3,6 +3,17 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.7.7] - 2026-12-08
+
+### Fixed
+- **Pattern Studio & DuckDB Query Performance (`analytics/pattern_engine.py`, `analytics/top_talkers.py`, `api/main.py`)**:
+  - Folded total counts and active timestamp span into `_build_dynamic_multiview()`'s single-pass per-interface scan and derived Ranked Bars (`providers`, `prefixes`) directly from the bounded detailed rows + interface totals, cutting `_build_dynamic_multiview()` from 6 scans of `raw_flows` down to 3.
+  - Narrowed the inner `GROUP BY` in `_build_dynamic_multiview()` to 6 columns and added a `HAVING SUM(bytes)` noise-pruning threshold (`0.05%` of smallest active device bytes on >5,000-flow windows) before `ROW_NUMBER() OVER (PARTITION BY device_id)` so high-cardinality `/24` sorting stays bounded in memory while keeping 100% of long-tail bandwidth via `"Other Prefixes (Long-Tail)"`.
+  - Replaced `COUNT(DISTINCT src_ip/dst_ip)` with `APPROX_COUNT_DISTINCT` in `analyze_pattern()` and `TopTalkersAnalyzer.get_overview_kpis()`.
+  - Added `lightweight=True` mode to `POST /api/v1/pattern/query` (used by `ui/js/app.js` `executePatternQuery()` to skip unused timeseries/country/app/upstream scans while `ReportManager` continues to use full mode by default).
+  - Reduced DuckDB write-lock contention and redundant polling (`flush_interval = 5s`, `live_traffic_ticker` every `15s` via `_ttl_get`, cached `/api/v1/site-to-site` for `30s`, `if_util` for `10s`, Pattern endpoints for `15s`), and isolated `/api/v1/site-to-site` failures in `loadInterfaces()`.
+  - Eliminated per-flow `time.time()` syscalls in `enrich_batch()` by passing one batch `now_ts` into `SNMPTelemetryCache.get_device()`.
+
 ## [2.7.6] - 2026-12-08
 
 ### Fixed

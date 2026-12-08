@@ -421,13 +421,14 @@ async function loadInterfaces() {
     if (descFilter) params.set('if_description', descFilter);
     if (currentIfStatusFilter) params.set('status', currentIfStatusFilter);
 
-    const [utilRes, siteRes] = await Promise.all([
+    const [utilRes, sites] = await Promise.all([
       fetchWithTimeout(`/api/v1/interfaces/utilization?${params.toString()}`),
       fetchWithTimeout('/api/v1/site-to-site?minutes=60')
+        .then(r => r.ok ? r.json() : [])
+        .catch(() => [])
     ]);
 
     const utils = await utilRes.json();
-    const sites = await siteRes.json();
 
     updateSiteToSiteChart(sites);
 
@@ -1507,7 +1508,7 @@ async function executePatternQuery() {
       fetchWithTimeout('/api/v1/pattern/query', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(reqBody)
+        body: JSON.stringify({ ...reqBody, lightweight: true })
       }, 60000),
       fetchWithTimeout('/api/v1/pattern/multiview', {
         method: 'POST',

@@ -78,7 +78,7 @@ async def ingestion_worker():
     loop = asyncio.get_running_loop()
     batch = []
     last_flush = loop.time()
-    flush_interval = max(2.0, float(config.get("storage", {}).get("flush_interval_seconds", 2.0)))
+    flush_interval = max(5.0, float(config.get("storage", {}).get("flush_interval_seconds", 5.0)))
     batch_size = max(100000, int(config.get("storage", {}).get("batch_size", 100000)))
     pending_write = None
 
@@ -126,7 +126,7 @@ async def live_traffic_ticker():
     sim_enabled = bool(config.get("simulation", {}).get("live_ticker_enabled", False))
     while True:
         try:
-            await asyncio.sleep(3.0)
+            await asyncio.sleep(15.0)
             loop = asyncio.get_running_loop()
             if sim_enabled:
                 live_batch = await loop.run_in_executor(None, generate_random_flow_records, 80)
@@ -134,7 +134,7 @@ async def live_traffic_ticker():
             
             # Broadcast live KPI tick only when WebSocket clients are connected
             if connected_websockets:
-                kpi = await loop.run_in_executor(None, top_talkers.get_overview_kpis, 15)
+                kpi = await loop.run_in_executor(None, lambda: _ttl_get("overview:15", 10.0, lambda: top_talkers.get_overview_kpis(15)))
                 await broadcast_ws({"type": "KPI_TICK", "data": kpi})
         except asyncio.CancelledError:
             break
@@ -383,7 +383,7 @@ def get_interface_utilization(
     key = f"if_util:{limit}:{minutes}:{device_name or ''}:{if_description or ''}:{status or ''}"
     return _ttl_get(
         key,
-        5.0,
+        10.0,
         lambda: interface_analyzer.get_interface_utilization(
             limit=limit,
             minutes=minutes,
@@ -445,7 +445,7 @@ def export_interface_utilization_csv(
 
 @app.get("/api/v1/site-to-site")
 def get_site_to_site(minutes: int = 60):
-    return interface_analyzer.get_site_to_site_traffic(minutes=minutes)
+    return _ttl_get(f"site_to_site:{minutes}", 30.0, lambda: interface_analyzer.get_site_to_site_traffic(minutes=minutes))
 
 @app.get("/api/v1/geomap")
 def get_geomap(minutes: int = 30):
@@ -669,9 +669,10 @@ async def query_traffic_pattern(request: Request):
     req = await request.json()
     criteria = dict(req)
     minutes = int(criteria.pop("time_window_minutes", 60) or 60)
-    cache_key = f"pat_q:{minutes}:{_json.dumps(criteria, sort_keys=True)}"
+    lightweight = bool(criteria.pop("lightweight", False))
+    cache_key = f"pat_q:{minutes}:{int(lightweight)}:{_json.dumps(criteria, sort_keys=True)}"
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, lambda: _ttl_get(cache_key, 10.0, lambda: pattern_engine.analyze_pattern(criteria, minutes=minutes)))
+    return await loop.run_in_executor(None, lambda: _ttl_get(cache_key, 15.0, lambda: pattern_engine.analyze_pattern(criteria, minutes=minutes, lightweight=lightweight)))
 
 @app.post("/api/v1/pattern/multiview")
 async def get_pattern_multiview(request: Request):
@@ -682,7 +683,7 @@ async def get_pattern_multiview(request: Request):
     preset = str(criteria.pop("preset", "DYNAMIC") or "DYNAMIC")
     cache_key = f"pat_mv:{minutes}:{preset}:{_json.dumps(criteria, sort_keys=True)}"
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, lambda: _ttl_get(cache_key, 10.0, lambda: pattern_engine.get_multiview_flow_data(criteria, minutes=minutes, preset=preset)))
+    return await loop.run_in_executor(None, lambda: _ttl_get(cache_key, 15.0, lambda: pattern_engine.get_multiview_flow_data(criteria, minutes=minutes, preset=preset)))
 
 @app.post("/api/v1/pattern/compare")
 async def compare_traffic_patterns_endpoint(request: Request):

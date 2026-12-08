@@ -261,7 +261,7 @@ class TrafficPatternEngine:
 
         return " AND ".join(clauses)
 
-    def analyze_pattern(self, criteria: Dict[str, Any], minutes: int = 60) -> Dict[str, Any]:
+    def analyze_pattern(self, criteria: Dict[str, Any], minutes: int = 60, lightweight: bool = False) -> Dict[str, Any]:
         """
         Executes multi-condition query and returns:
         - Pattern summary (total bytes, packets, wire-rate mbps, pps)
@@ -281,8 +281,8 @@ class TrafficPatternEngine:
             COALESCE(SUM(bytes), 0) AS total_bytes,
             COALESCE(SUM(packets), 0) AS total_packets,
             COUNT(*) AS flow_count,
-            COUNT(DISTINCT src_ip) AS unique_sources,
-            COUNT(DISTINCT dst_ip) AS unique_destinations,
+            APPROX_COUNT_DISTINCT(src_ip) AS unique_sources,
+            APPROX_COUNT_DISTINCT(dst_ip) AS unique_destinations,
             COUNT(DISTINCT device_id) AS matched_devices,
             ROUND(COALESCE(SUM(bytes), 0) * 8.0 / (GREATEST(60.0, LEAST({duration_sec}.0, COALESCE(EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp))), {duration_sec}.0))) * 1000000.0), 2) AS avg_mbps,
             ROUND(COALESCE(SUM(packets), 0) * 1.0 / GREATEST(60.0, LEAST({duration_sec}.0, COALESCE(EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp))), {duration_sec}.0))), 0) AS avg_pps
@@ -292,22 +292,24 @@ class TrafficPatternEngine:
         summary_rows = self.storage.query(sql_summary)
         summary = summary_rows[0] if summary_rows else {}
 
-        # 2. Time-Series Traffic Pattern
-        sql_timeseries = f"""
-        SELECT 
-            time_bucket(INTERVAL '{interval_sec} SECOND', timestamp) AS time_point,
-            ROUND(SUM(bytes) * 8.0 / ({interval_sec} * 1000000.0), 2) AS mbps,
-            ROUND(SUM(packets) * 1.0 / {interval_sec}, 0) AS pps,
-            COUNT(*) AS flows
-        FROM raw_flows
-        WHERE {where_clause}
-        GROUP BY time_point
-        ORDER BY time_point ASC;
-        """
-        timeseries = self.storage.query(sql_timeseries)
-        for t in timeseries:
-            if "time_point" in t and hasattr(t["time_point"], "isoformat"):
-                t["time_point"] = t["time_point"].isoformat()
+        # 2. Time-Series Traffic Pattern (skipped in lightweight Pattern Studio mode since multiview supplies area trend)
+        timeseries = []
+        if not lightweight:
+            sql_timeseries = f"""
+            SELECT 
+                time_bucket(INTERVAL '{interval_sec} SECOND', timestamp) AS time_point,
+                ROUND(SUM(bytes) * 8.0 / ({interval_sec} * 1000000.0), 2) AS mbps,
+                ROUND(SUM(packets) * 1.0 / {interval_sec}, 0) AS pps,
+                COUNT(*) AS flows
+            FROM raw_flows
+            WHERE {where_clause}
+            GROUP BY time_point
+            ORDER BY time_point ASC;
+            """
+            timeseries = self.storage.query(sql_timeseries)
+            for t in timeseries:
+                if "time_point" in t and hasattr(t["time_point"], "isoformat"):
+                    t["time_point"] = t["time_point"].isoformat()
 
         # 3. Top ASN-to-ASN Conversations in this pattern
         sql_asns = f"""
@@ -380,52 +382,54 @@ class TrafficPatternEngine:
             iface["snmp_in_mbps"] = snmp_in_mbps
             iface["snmp_out_mbps"] = float(meta.get("snmp_out_mbps") or 0.0)
 
-        # 6. Country Breakdown
-        sql_countries = f"""
-        SELECT 
-            src_country, dst_country,
-            SUM(bytes) AS bytes,
-            ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
-            COUNT(*) AS flow_count
-        FROM raw_flows
-        WHERE {where_clause}
-        GROUP BY src_country, dst_country
-        ORDER BY bytes DESC
-        LIMIT 8;
-        """
-        top_countries = self.storage.query(sql_countries)
+        # 6-8. Country, Application & Upstream Breakdown (skipped in lightweight UI mode)
+        top_countries = []
+        top_apps = []
+        top_upstreams = []
+        if not lightweight:
+            sql_countries = f"""
+            SELECT 
+                src_country, dst_country,
+                SUM(bytes) AS bytes,
+                ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
+                COUNT(*) AS flow_count
+            FROM raw_flows
+            WHERE {where_clause}
+            GROUP BY src_country, dst_country
+            ORDER BY bytes DESC
+            LIMIT 8;
+            """
+            top_countries = self.storage.query(sql_countries)
 
-        # 7. Application Breakdown
-        sql_apps = f"""
-        SELECT 
-            application, app_category,
-            SUM(bytes) AS bytes,
-            ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
-            COUNT(*) AS flow_count
-        FROM raw_flows
-        WHERE {where_clause}
-        GROUP BY application, app_category
-        ORDER BY bytes DESC
-        LIMIT 6;
-        """
-        top_apps = self.storage.query(sql_apps)
+            sql_apps = f"""
+            SELECT 
+                application, app_category,
+                SUM(bytes) AS bytes,
+                ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
+                COUNT(*) AS flow_count
+            FROM raw_flows
+            WHERE {where_clause}
+            GROUP BY application, app_category
+            ORDER BY bytes DESC
+            LIMIT 6;
+            """
+            top_apps = self.storage.query(sql_apps)
 
-        # 8. Upstream Provider & Service Breakdown
-        sql_upstreams = f"""
-        SELECT 
-            COALESCE(upstream_provider, 'Default Transit') AS upstream_provider,
-            COALESCE(service_name, 'IPT') AS service_name,
-            SUM(bytes) AS bytes,
-            ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
-            ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000000.0), 3) AS gbps,
-            COUNT(*) AS flow_count
-        FROM raw_flows
-        WHERE {where_clause}
-        GROUP BY upstream_provider, service_name
-        ORDER BY bytes DESC
-        LIMIT 10;
-        """
-        top_upstreams = self.storage.query(sql_upstreams)
+            sql_upstreams = f"""
+            SELECT 
+                COALESCE(upstream_provider, 'Default Transit') AS upstream_provider,
+                COALESCE(service_name, 'IPT') AS service_name,
+                SUM(bytes) AS bytes,
+                ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
+                ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000000.0), 3) AS gbps,
+                COUNT(*) AS flow_count
+            FROM raw_flows
+            WHERE {where_clause}
+            GROUP BY upstream_provider, service_name
+            ORDER BY bytes DESC
+            LIMIT 10;
+            """
+            top_upstreams = self.storage.query(sql_upstreams)
 
         return {
             "criteria": criteria,
@@ -1004,25 +1008,6 @@ class TrafficPatternEngine:
         time_clause, duration_sec, interval_sec, start_iso, end_iso = self.parse_time_bounds(criteria, default_minutes=minutes)
         where_clause = self.build_where_clause(criteria, minutes=minutes)
 
-        # 0. Exact un-limited totals & active span
-        sql_totals = f"""
-        SELECT
-            COUNT(*) AS total_flows,
-            COALESCE(SUM(bytes), 0) AS total_bytes,
-            COALESCE(SUM(packets), 0) AS total_packets,
-            GREATEST(60.0, LEAST({duration_sec}.0, COALESCE(EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp))), {duration_sec}.0))) AS span_sec
-        FROM raw_flows
-        WHERE {where_clause};
-        """
-        tot_rows = self.storage.query(sql_totals)
-        tot_info = tot_rows[0] if tot_rows else {}
-        actual_span = max(60.0, float(tot_info.get("span_sec") or duration_sec))
-        total_flows_exact = int(tot_info.get("total_flows") or 0)
-        total_bytes_exact = int(tot_info.get("total_bytes") or 0)
-        total_packets_exact = int(tot_info.get("total_packets") or 0)
-        total_mbps = round((total_bytes_exact * 8.0) / (actual_span * 1_000_000.0), 2)
-        total_pps = int(round(total_packets_exact / actual_span))
-
         # Determine prefix aggregation mask (/24 default, /32 host, or /16 supernet)
         req_mask = int(criteria.get("prefix_mask") or 24)
         dst_f = str(criteria.get("dst_prefix") or criteria.get("dst_ip") or "").strip()
@@ -1039,7 +1024,7 @@ class TrafficPatternEngine:
         )
         is_traffic_filtered = any(bool(criteria.get(k)) for k in narrowing_keys)
 
-        # 1a. Exact per-(device_id, in_ifindex) totals so NO device or long-tail traffic is truncated
+        # 1a. Single-scan per-(device_id, in_ifindex) totals + exact span/totals
         sql_iface_totals = f"""
         SELECT
             device_id,
@@ -1048,14 +1033,57 @@ class TrafficPatternEngine:
             MAX(COALESCE(NULLIF(site, ''), 'Core Backbone')) AS site_entity,
             MAX(COALESCE(NULLIF(device_name, ''), device_id)) AS device_entity,
             SUM(bytes) AS bytes,
-            ROUND(SUM(bytes) * 8.0 / ({actual_span} * 1000000.0), 2) AS mbps,
-            ROUND(SUM(packets) * 1.0 / {actual_span}, 0) AS pps
+            SUM(packets) AS packets,
+            COUNT(*) AS flow_count,
+            MIN(timestamp) AS min_ts,
+            MAX(timestamp) AS max_ts
         FROM raw_flows
         WHERE {where_clause}
         GROUP BY device_id, in_ifindex
         ORDER BY bytes DESC;
         """
         iface_tot_rows = self.storage.query(sql_iface_totals)
+
+        def _parse_ts(val: Any) -> Optional[datetime]:
+            if val is None:
+                return None
+            if isinstance(val, datetime):
+                return val.replace(tzinfo=None) if val.tzinfo is not None else val
+            try:
+                return datetime.fromisoformat(str(val).strip().replace("Z", ""))
+            except Exception:
+                return None
+
+        total_flows_exact = 0
+        total_bytes_exact = 0
+        total_packets_exact = 0
+        min_ts_all: Optional[datetime] = None
+        max_ts_all: Optional[datetime] = None
+        dev_totals: Dict[str, int] = {}
+        for ir in iface_tot_rows:
+            b = int(ir.get("bytes") or 0)
+            p = int(ir.get("packets") or 0)
+            fc = int(ir.get("flow_count") or 0)
+            total_bytes_exact += b
+            total_packets_exact += p
+            total_flows_exact += fc
+            did = ir.get("device_id", "")
+            dev_totals[did] = dev_totals.get(did, 0) + b
+            t0 = _parse_ts(ir.get("min_ts"))
+            t1 = _parse_ts(ir.get("max_ts"))
+            if t0 is not None and (min_ts_all is None or t0 < min_ts_all):
+                min_ts_all = t0
+            if t1 is not None and (max_ts_all is None or t1 > max_ts_all):
+                max_ts_all = t1
+
+        if min_ts_all is not None and max_ts_all is not None:
+            raw_span = max(0.0, (max_ts_all - min_ts_all).total_seconds())
+            actual_span = max(60.0, min(float(duration_sec), raw_span))
+        else:
+            actual_span = max(60.0, float(duration_sec))
+
+        total_mbps = round((total_bytes_exact * 8.0) / (actual_span * 1_000_000.0), 2)
+        total_pps = int(round(total_packets_exact / actual_span))
 
         from enrichment.snmp_cache import snmp_cache
         iface_target = {}
@@ -1071,7 +1099,10 @@ class TrafficPatternEngine:
             if_alias = (if_meta.get("alias") or "").strip()
             if_label = f"{if_name} ({if_alias})" if (if_alias and not if_alias.startswith("Interface ")) else if_name
             dev_entity = dev.get("hostname") or ir.get("device_entity") or dev_id
-            flow_mbps = float(ir.get("mbps") or 0.0)
+            ir_bytes = int(ir.get("bytes") or 0)
+            ir_packets = int(ir.get("packets") or 0)
+            flow_mbps = round((ir_bytes * 8.0) / (actual_span * 1_000_000.0), 2)
+            flow_pps = int(round(ir_packets / actual_span))
             snmp_in_mbps = float(if_meta.get("snmp_in_mbps") or 0.0)
             scale = 1.0
             target_mbps = flow_mbps
@@ -1085,18 +1116,23 @@ class TrafficPatternEngine:
             iface_target[(dev_id, if_idx)] = {
                 "target_mbps": target_mbps,
                 "scale": scale,
-                "bytes": int(ir.get("bytes") or 0),
-                "pps": int(ir.get("pps") or 0),
+                "bytes": ir_bytes,
+                "pps": flow_pps,
                 "if_label": if_label,
                 "device_entity": dev_entity,
                 "site_entity": ir.get("site_entity") or "Core Backbone",
             }
 
-        global_scale = (total_target_mbps_all / total_flow_mbps_all) if (not is_traffic_filtered and total_flow_mbps_all > 0) else 1.0
         if not is_traffic_filtered and total_target_mbps_all > 0:
             total_mbps = round(total_target_mbps_all, 2)
 
-        # 1b. Per-device top 35 detailed paths so ALL flow-enabled devices appear in Sankey/Treemap
+        # 1b. Bounded per-device top 35 detailed paths (narrow GROUP BY + HAVING pruning for high-volume datasets)
+        having_clause = ""
+        if total_flows_exact > 5000 and dev_totals:
+            min_dev_bytes = min((v for v in dev_totals.values() if v > 0), default=0)
+            having_bytes = max(1, int(min_dev_bytes * 0.0005))
+            having_clause = f"HAVING SUM(bytes) >= {having_bytes}"
+
         sql_flows = f"""
         SELECT * FROM (
             SELECT
@@ -1106,10 +1142,7 @@ class TrafficPatternEngine:
                 SELECT 
                     device_id,
                     in_ifindex,
-                    in_if_name,
                     COALESCE(NULLIF(src_as_name, ''), 'AS' || src_as::VARCHAR, 'Internal Network') AS src_entity,
-                    COALESCE(NULLIF(site, ''), 'Core Backbone') AS site_entity,
-                    COALESCE(NULLIF(device_name, ''), device_id) AS device_entity,
                     {dst_prefix_expr} AS dst_prefix,
                     application,
                     flow_direction,
@@ -1118,7 +1151,8 @@ class TrafficPatternEngine:
                     ROUND(SUM(packets) * 1.0 / {actual_span}, 0) AS pps
                 FROM raw_flows
                 WHERE {where_clause}
-                GROUP BY device_id, in_ifindex, in_if_name, src_entity, site_entity, device_entity, dst_prefix, application, flow_direction
+                GROUP BY device_id, in_ifindex, src_entity, dst_prefix, application, flow_direction
+                {having_clause}
             ) agg
         ) ranked
         WHERE dev_rn <= 35
@@ -1135,15 +1169,17 @@ class TrafficPatternEngine:
             meta = iface_target.get((dev_id, if_idx))
             if meta:
                 r["device_entity"] = meta["device_entity"]
+                r["site_entity"] = meta["site_entity"]
                 r["if_label"] = meta["if_label"]
                 r["mbps"] = round(float(r.get("mbps") or 0.0) * meta["scale"], 2)
             else:
                 dev = snmp_cache.devices.get(dev_id, {})
                 dev_ip = dev.get("ip", "0.0.0.0")
                 if_meta = snmp_cache.get_interface(dev_ip, if_idx)
-                if_name = if_meta.get("name") or r.get("in_if_name") or f"if-{if_idx}"
+                if_name = if_meta.get("name") or f"if-{if_idx}"
                 if_alias = (if_meta.get("alias") or "").strip()
-                r["device_entity"] = dev.get("hostname") or r["device_entity"]
+                r["device_entity"] = dev.get("hostname") or dev_id
+                r["site_entity"] = dev.get("site") or "Core Backbone"
                 r["if_label"] = f"{if_name} ({if_alias})" if (if_alias and not if_alias.startswith("Interface ")) else if_name
             key_if = (dev_id, if_idx)
             detailed_mbps_by_iface[key_if] = detailed_mbps_by_iface.get(key_if, 0.0) + float(r.get("mbps") or 0.0)
@@ -1260,30 +1296,19 @@ class TrafficPatternEngine:
 
         treemap = {"name": "Dynamic Matched Flows", "children": treemap_children}
 
-        # Build Bar charts data from untruncated aggregations across all active devices
-        src_bar_rows = self.storage.query(f"""
-        SELECT
-            COALESCE(NULLIF(src_as_name, ''), 'AS' || src_as::VARCHAR, 'Internal Network') AS label,
-            ROUND(SUM(bytes) * 8.0 / ({actual_span} * 1000000.0), 2) AS mbps
-        FROM raw_flows
-        WHERE {where_clause}
-        GROUP BY label
-        ORDER BY SUM(bytes) DESC
-        LIMIT 10;
-        """)
-        sorted_srcs = [(r["label"], round(float(r["mbps"] or 0.0) * global_scale, 2)) for r in src_bar_rows]
+        # Build Bar charts data from detailed rows + untruncated interface totals (zero extra scans)
+        top_srcs = {}
+        top_pfxs = {}
+        for r in rows:
+            src_lbl = r["src_entity"]
+            if src_lbl != "Other Sources / Long-Tail":
+                top_srcs[src_lbl] = top_srcs.get(src_lbl, 0.0) + float(r["mbps"])
+            pfx_lbl = r["dst_prefix"]
+            if pfx_lbl != "Other Prefixes (Long-Tail)":
+                top_pfxs[pfx_lbl] = top_pfxs.get(pfx_lbl, 0.0) + float(r["mbps"])
 
-        pfx_bar_rows = self.storage.query(f"""
-        SELECT
-            {dst_prefix_expr} AS label,
-            ROUND(SUM(bytes) * 8.0 / ({actual_span} * 1000000.0), 2) AS mbps
-        FROM raw_flows
-        WHERE {where_clause}
-        GROUP BY label
-        ORDER BY SUM(bytes) DESC
-        LIMIT 10;
-        """)
-        sorted_pfxs = [(r["label"], round(float(r["mbps"] or 0.0) * global_scale, 2)) for r in pfx_bar_rows]
+        sorted_srcs = sorted(top_srcs.items(), key=lambda x: x[1], reverse=True)[:10]
+        sorted_pfxs = sorted(top_pfxs.items(), key=lambda x: x[1], reverse=True)[:10]
 
         top_sites = {}
         for meta in iface_target.values():

@@ -88,8 +88,8 @@ class SNMPTelemetryCache:
             except Exception as e:
                 logger.error(f"Failed to load interfaces: {e}")
 
-    def get_device(self, exporter_ip: str) -> Optional[Dict[str, Any]]:
-        now_ts = int(time.time())
+    def get_device(self, exporter_ip: str, now_ts: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        now_ts = now_ts if now_ts is not None else int(time.time())
         dev = self.device_by_ip.get(exporter_ip)
         if dev:
             dev["last_flow_ts"] = now_ts
