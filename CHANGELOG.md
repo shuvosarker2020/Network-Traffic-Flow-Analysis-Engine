@@ -3,6 +3,17 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.10.1] - 2026-12-17
+
+### Fixed & Improved
+- **Maximum Real Destination Prefixes & Source ASNs in Sankey (`analytics/pattern_engine.py`)**:
+  - Replaced the `HAVING SUM(bytes) >= min_dev_bytes * 0.0005` filter and `dev_rn <= 35` 5-way cross-product truncation in `_build_dynamic_multiview()` with unfragmented pairwise queries (`Source ASN -> Router` up to `1,500` rows/device and `Interface -> Destination Prefix` up to `3,000` rows/device), eliminating the `"Other Sources / Long-Tail"` and `"Other Prefixes (Long-Tail)"` buckets that previously hid ~85% of carrier traffic.
+  - Added multi-device fairness quotas and per-interface connectivity guarantees (up to 2 top prefixes per active interface), disambiguated shared interface labels across routers via `sankey_if_id` while preserving clean display labels (`sourceDisplay`/`targetDisplay`), and raised `table_rows` (`dev_rn <= 150`, top `300`), `treemap` (top `40` real Source ASNs), `bars` (`20` providers, `25` prefixes, `20` interfaces), and `analyze_pattern()` (`30` ASNs, `40` interfaces, `35` prefix-to-prefix, `40` prefix-to-interface).
+- **Dynamic Sankey Scaling, Ordering, & Dark Tooltip Contrast (`ui/js/charts.js`, `ui/index.html`, `ui/js/app.js`)**:
+  - Added `#pat-max-nodes` selector (`Top 80`, `Top 150` default, `Top 250`, `Top 400`) persisted across reloads and wrapped `#chart-pattern-sankey` in a `max-h-[80vh] overflow-y-auto` viewport so the stage legend and selector stay pinned while scrolling large prefix/ASN trees.
+  - Dynamically scale Sankey container height, `nodeGap`, and `label.fontSize` based on maximum per-column node count and set `layoutIterations: 0` to keep deterministic descending-Mbps top-to-bottom ordering.
+  - Merged `...darkTheme.tooltip` (with `appendToBody: true`) across `renderSankeyChart`, `renderRankedBarChart`, `renderTreemapChart`, `renderSunburstChart`, `renderAreaTrendChart`, and `updateThroughputChart` so tooltip backgrounds remain dark slate (`rgba(15, 23, 42, 0.95)`) instead of white.
+
 ## [2.10.0] - 2026-12-17
 
 ### Fixed & Improved

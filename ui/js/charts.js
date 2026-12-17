@@ -10,7 +10,8 @@ const darkTheme = {
     backgroundColor: 'rgba(15, 23, 42, 0.95)',
     borderColor: '#334155',
     textStyle: { color: '#f8fafc' },
-    padding: [10, 14]
+    padding: [10, 14],
+    appendToBody: true
   }
 };
 
@@ -95,6 +96,7 @@ function updateThroughputChart(timeseriesData) {
     ...darkTheme,
     grid: { top: 20, right: 30, bottom: 25, left: 55 },
     tooltip: {
+      ...darkTheme.tooltip,
       trigger: 'axis',
       formatter: '{b}<br/><span style="color:#06b6d4">●</span> Wire Rate: <b>{c} Mbps</b>'
     },
@@ -399,6 +401,7 @@ function renderSankeyChart(nodes, links, viewName) {
   if (!chartSankey) chartSankey = echarts.init(el);
 
   if (!nodes || nodes.length === 0) {
+    el.style.height = '580px';
     chartSankey.setOption({
       ...darkTheme,
       title: {
@@ -424,6 +427,18 @@ function renderSankeyChart(nodes, links, viewName) {
     return;
   }
 
+  const colCounts = [0, 0, 0, 0];
+  nodes.forEach(n => {
+    const d = typeof n.depth === 'number' ? n.depth : (parseInt(String(n.name || '0').split('::')[0], 10) || 0);
+    colCounts[d] = (colCounts[d] || 0) + 1;
+  });
+  const maxCol = Math.max(...colCounts, 1);
+  const dynGap = maxCol > 120 ? 5 : (maxCol > 60 ? 6 : (maxCol > 30 ? 9 : 14));
+  const dynFont = maxCol > 180 ? 10 : 11;
+  const usableBarPx = Math.max(460, maxCol * 13);
+  const dynHeight = Math.max(600, usableBarPx + Math.max(0, maxCol - 1) * dynGap + 95);
+  el.style.height = `${dynHeight}px`;
+
   const option = {
     ...darkTheme,
     title: {
@@ -433,12 +448,13 @@ function renderSankeyChart(nodes, links, viewName) {
       textStyle: { color: '#f8fafc', fontSize: 13, fontWeight: 600 }
     },
     tooltip: {
+      ...darkTheme.tooltip,
       trigger: 'item',
       triggerOn: 'mousemove',
       formatter: function(params) {
         if (params.dataType === 'edge') {
-          const sName = params.data.source.replace(/^\d+::/, '').replace(/ \((Entry|Exit)\)/, '');
-          const tName = params.data.target.replace(/^\d+::/, '').replace(/ \((Entry|Exit)\)/, '');
+          const sName = params.data.sourceDisplay || params.data.source.replace(/^\d+::/, '').replace(/ \((Entry|Exit)\)/, '');
+          const tName = params.data.targetDisplay || params.data.target.replace(/^\d+::/, '').replace(/ \((Entry|Exit)\)/, '');
           return `<div class="font-sans text-xs">
             <div class="text-slate-400 font-semibold mb-1">Flow Link</div>
             <div class="text-white font-mono text-sm">${sName} <span class="text-cyan-400">➔</span> ${tName}</div>
@@ -459,13 +475,13 @@ function renderSankeyChart(nodes, links, viewName) {
     },
     series: [{
       type: 'sankey',
-      layout: 'none',
+      layoutIterations: 0,
       top: 55,
       bottom: 25,
       left: 25,
-      right: 140,
+      right: 175,
       nodeWidth: 16,
-      nodeGap: 14,
+      nodeGap: dynGap,
       nodeAlign: 'justify',
       draggable: true,
       focusNodeAdjacency: 'allEdges',
@@ -473,7 +489,7 @@ function renderSankeyChart(nodes, links, viewName) {
       links: links,
       label: {
         color: '#f1f5f9',
-        fontSize: 11,
+        fontSize: dynFont,
         fontFamily: 'monospace',
         formatter: function(params) {
           const raw = params.data.display || params.data.name;
@@ -508,9 +524,9 @@ function renderSankeyChart(nodes, links, viewName) {
       window.handleSankeyDrilldown({
         type: 'edge',
         sourceDepth: parseInt(sParts[0], 10),
-        sourceDisplay: sParts.slice(1).join('::'),
+        sourceDisplay: params.data.sourceDisplay || sParts.slice(1).join('::'),
         targetDepth: parseInt(tParts[0], 10),
-        targetDisplay: tParts.slice(1).join('::')
+        targetDisplay: params.data.targetDisplay || tParts.slice(1).join('::')
       });
     }
   });
@@ -534,6 +550,8 @@ function renderRankedBarChart(barsData, barCategory = 'providers') {
     interfaces: 'Top Interfaces & Descriptions (Wire-Rate Mbps)'
   };
 
+  el.style.height = `${Math.max(520, labels.length * 26 + 90)}px`;
+
   const option = {
     ...darkTheme,
     title: {
@@ -542,8 +560,9 @@ function renderRankedBarChart(barsData, barCategory = 'providers') {
       top: 10,
       textStyle: { color: '#f8fafc', fontSize: 13, fontWeight: 600 }
     },
-    grid: { top: 50, right: 90, bottom: 25, left: 160 },
+    grid: { top: 50, right: 90, bottom: 25, left: 220 },
     tooltip: {
+      ...darkTheme.tooltip,
       trigger: 'axis',
       axisPointer: { type: 'shadow' },
       formatter: function(params) {
@@ -611,6 +630,7 @@ function renderTreemapChart(treemapData) {
       textStyle: { color: '#f8fafc', fontSize: 13, fontWeight: 600 }
     },
     tooltip: {
+      ...darkTheme.tooltip,
       formatter: function(info) {
         return `<div class="font-sans text-xs">
           <div class="text-slate-400 font-semibold">${info.name}</div>
@@ -666,6 +686,7 @@ function renderSunburstChart(sunburstData) {
       textStyle: { color: '#f8fafc', fontSize: 13, fontWeight: 600 }
     },
     tooltip: {
+      ...darkTheme.tooltip,
       trigger: 'item',
       formatter: function(params) {
         return `<div class="font-sans text-xs">
@@ -713,6 +734,7 @@ function renderAreaTrendChart(timeseriesData) {
     },
     grid: { top: 50, right: 30, bottom: 25, left: 55 },
     tooltip: {
+      ...darkTheme.tooltip,
       trigger: 'axis',
       formatter: '{b}<br/><span style="color:#06b6d4">●</span> Wire Rate: <b>{c} Mbps</b>'
     },

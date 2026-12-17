@@ -86,7 +86,7 @@ document.addEventListener('visibilitychange', () => {
 const UI_STATE_KEY = 'aegisflow_ui_state_v1';
 const PERSISTED_INPUT_IDS = [
   'pat-src-as', 'pat-dst-as', 'pat-src-country', 'pat-dst-country',
-  'pat-src-prefix', 'pat-dst-prefix', 'pat-prefix-mask', 'pat-in-if',
+  'pat-src-prefix', 'pat-dst-prefix', 'pat-prefix-mask', 'pat-max-nodes', 'pat-in-if',
   'pat-device', 'pat-device-name', 'pat-if-desc', 'pat-app', 'pat-dscp',
   'pat-direction', 'pat-upstream', 'pat-service', 'pat-time',
   'pat-start-datetime', 'pat-end-datetime',
@@ -1496,6 +1496,7 @@ async function executePatternQuery() {
     src_prefix: document.getElementById('pat-src-prefix').value || null,
     dst_prefix: document.getElementById('pat-dst-prefix').value || null,
     prefix_mask: parseInt(document.getElementById('pat-prefix-mask')?.value || '24', 10),
+    max_nodes: parseInt(document.getElementById('pat-max-nodes')?.value || '150', 10),
     in_if_name: document.getElementById('pat-in-if').value || null,
     device_id: document.getElementById('pat-device').value || null,
     device_name: document.getElementById('pat-device-name')?.value.trim() || null,
@@ -1631,6 +1632,7 @@ function resetPatternFilterFields() {
   document.getElementById('pat-src-prefix').value = '';
   document.getElementById('pat-dst-prefix').value = '';
   if (document.getElementById('pat-prefix-mask')) document.getElementById('pat-prefix-mask').value = '24';
+  if (document.getElementById('pat-max-nodes')) document.getElementById('pat-max-nodes').value = '150';
   document.getElementById('pat-in-if').value = '';
   document.getElementById('pat-device').value = '';
   if (document.getElementById('pat-device-name')) document.getElementById('pat-device-name').value = '';

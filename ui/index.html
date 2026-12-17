@@ -724,13 +724,26 @@
 
             <!-- VIEW 1: SANKEY FLOW DIAGRAM (Interactive Click-to-Drilldown) -->
             <div id="view-sankey-container" class="space-y-2">
-              <div class="grid grid-cols-2 md:grid-cols-4 gap-2 px-3 py-2 bg-slate-900/90 rounded-lg border border-slate-800 text-[11px] font-mono">
-                <div class="flex items-center space-x-1.5 text-slate-300"><span class="w-2.5 h-2.5 rounded-full bg-red-500 shadow-sm shadow-red-500/50"></span><span class="font-bold">1. Source ASN / Entity</span></div>
-                <div class="flex items-center space-x-1.5 text-slate-300"><span class="w-2.5 h-2.5 rounded-full bg-teal-400 shadow-sm shadow-teal-400/50"></span><span class="font-bold">2. Router / Switch</span></div>
-                <div class="flex items-center space-x-1.5 text-slate-300"><span class="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-sm shadow-emerald-400/50"></span><span class="font-bold">3. Interface (ifAlias)</span></div>
-                <div class="flex items-center space-x-1.5 text-slate-300"><span class="w-2.5 h-2.5 rounded-full bg-blue-500 shadow-sm shadow-blue-500/50"></span><span class="font-bold">4. Destination Prefix</span></div>
+              <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-2 px-3 py-2 bg-slate-900/90 rounded-lg border border-slate-800 text-[11px] font-mono">
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-3 flex-1">
+                  <div class="flex items-center space-x-1.5 text-slate-300"><span class="w-2.5 h-2.5 rounded-full bg-red-500 shadow-sm shadow-red-500/50"></span><span class="font-bold">1. Source ASN / Entity</span></div>
+                  <div class="flex items-center space-x-1.5 text-slate-300"><span class="w-2.5 h-2.5 rounded-full bg-teal-400 shadow-sm shadow-teal-400/50"></span><span class="font-bold">2. Router / Switch</span></div>
+                  <div class="flex items-center space-x-1.5 text-slate-300"><span class="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-sm shadow-emerald-400/50"></span><span class="font-bold">3. Interface (ifAlias)</span></div>
+                  <div class="flex items-center space-x-1.5 text-slate-300"><span class="w-2.5 h-2.5 rounded-full bg-blue-500 shadow-sm shadow-blue-500/50"></span><span class="font-bold">4. Destination Prefix</span></div>
+                </div>
+                <div class="flex items-center space-x-2 shrink-0">
+                  <label for="pat-max-nodes" class="text-slate-400 font-semibold">Max Prefixes &amp; Sources:</label>
+                  <select id="pat-max-nodes" onchange="executePatternQuery()" class="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-cyan-300 font-semibold outline-none focus:border-cyan-500">
+                    <option value="80">Top 80 Prefixes &amp; Sources</option>
+                    <option value="150" selected>Top 150 Prefixes &amp; Sources</option>
+                    <option value="250">Top 250 Prefixes &amp; Sources</option>
+                    <option value="400">Top 400 Prefixes &amp; Sources (Max)</option>
+                  </select>
+                </div>
               </div>
-              <div id="chart-pattern-sankey" class="w-full h-[580px]"></div>
+              <div class="max-h-[80vh] overflow-y-auto overflow-x-hidden rounded-lg border border-slate-800/60 bg-slate-950/30">
+                <div id="chart-pattern-sankey" class="w-full h-[600px]"></div>
+              </div>
             </div>
 
             <!-- VIEW 2: RANKED BARS -->
