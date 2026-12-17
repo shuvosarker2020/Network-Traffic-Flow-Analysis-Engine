@@ -9,11 +9,27 @@ import time
 import threading
 import logging
 import yaml
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Set
 
-from enrichment.snmp_poller import poll_device_snmp
+from enrichment.snmp_poller import poll_device_snmp, poll_specific_ifindices
 
 logger = logging.getLogger("AegisFlow.SNMPCache")
+
+
+def clean_stored_if_name(stored_name: str, if_idx: int) -> str:
+    """Replaces legacy fabricated fallback interface names with an honest ifIndex label."""
+    s = str(stored_name or "").strip()
+    legacy_fakes = {
+        f"ge-0/0/{if_idx}",
+        f"100GE1/0/{if_idx}",
+        f"Gi0/0/0/{if_idx}",
+        f"if-{if_idx}",
+        f"ifIndex-{if_idx}",
+    }
+    if not s or s in legacy_fakes:
+        return f"ifIndex-{if_idx}"
+    return s
+
 
 class SNMPTelemetryCache:
     def __init__(self, devices_file: str = "config/devices.json", interfaces_file: str = "config/interfaces.json"):
@@ -23,6 +39,8 @@ class SNMPTelemetryCache:
         self.devices: Dict[str, Dict[str, Any]] = {}
         self.device_by_ip: Dict[str, Dict[str, Any]] = {}
         self.interfaces: Dict[str, Dict[str, Any]] = {}
+        self.observed_ifindices: Dict[str, Set[int]] = {}
+        self._unresolvable_ifindices: Dict[str, float] = {}
         self.history_sink = None
         self.default_snmp_community: str = ""
         self._load_default_snmp()
@@ -83,7 +101,14 @@ class SNMPTelemetryCache:
         if os.path.exists(interfaces_file):
             try:
                 with open(interfaces_file, "r") as f:
-                    self.interfaces = json.load(f)
+                    raw_ifs = json.load(f)
+                    cleaned_ifs: Dict[str, Dict[str, Any]] = {}
+                    for k, v in raw_ifs.items():
+                        if isinstance(v, dict) and v.get("type") == "SNMP-Polled":
+                            if str(v.get("alias", "")).startswith("Interface "):
+                                v["alias"] = ""
+                            cleaned_ifs[k] = v
+                    self.interfaces = cleaned_ifs
                 logger.info(f"Loaded {len(self.interfaces)} interfaces into SNMP cache.")
             except Exception as e:
                 logger.error(f"Failed to load interfaces: {e}")
@@ -167,7 +192,7 @@ class SNMPTelemetryCache:
         self.save_devices()
         return dev
 
-    def poll_device_and_update(self, device_id: str, timeout: float = 1.0) -> Dict[str, Any]:
+    def poll_device_and_update(self, device_id: str, timeout: float = 2.0) -> Dict[str, Any]:
         dev = self.devices.get(device_id)
         if not dev:
             return {"status": "ERROR", "message": f"Device {device_id} not found"}
@@ -177,8 +202,16 @@ class SNMPTelemetryCache:
 
         ip = dev["ip"]
         port = int(dev.get("snmp_port") or 161)
+        extra_indices = sorted(self.observed_ifindices.get(ip, set()))
         try:
-            res = poll_device_snmp(ip, comm, port=port, timeout=timeout, prev_interfaces=self.interfaces)
+            res = poll_device_snmp(
+                ip,
+                comm,
+                port=port,
+                timeout=timeout,
+                prev_interfaces=self.interfaces,
+                extra_ifindices=extra_indices,
+            )
             if res.get("sys_name"):
                 dev["hostname"] = res["sys_name"]
             dev["last_snmp_poll"] = res["polled_at"]
@@ -245,22 +278,72 @@ class SNMPTelemetryCache:
             )
         return len(removed_ids)
 
+    def sync_missing_observed_interfaces(self, device_id: str, timeout: float = 1.5) -> int:
+        """Directly resolves flow-observed high ifIndex interfaces missing from SNMP cache."""
+        dev = self.devices.get(device_id)
+        if not dev or not dev.get("snmp_enabled"):
+            return 0
+        comm = (dev.get("snmp_community") or "").strip()
+        if not comm:
+            return 0
+        ip = dev.get("ip", "")
+        if not ip:
+            return 0
+        port = int(dev.get("snmp_port") or 161)
+        now = time.time()
+        obs = list(self.observed_ifindices.get(ip, set()))
+        missing = [
+            idx for idx in obs
+            if idx > 0
+            and f"{ip}:{idx}" not in self.interfaces
+            and (now - self._unresolvable_ifindices.get(f"{ip}:{idx}", 0.0)) > 300.0
+        ]
+        if not missing:
+            return 0
+
+        batch = sorted(missing)[:40]
+        try:
+            resolved = poll_specific_ifindices(
+                ip, comm, batch, port=port, timeout=timeout, prev_interfaces=self.interfaces
+            )
+        except Exception:
+            resolved = {}
+
+        with self._lock:
+            for key, if_info in resolved.items():
+                if_info["device_id"] = device_id
+                if_info["site"] = dev.get("site", "Default Site")
+                self.interfaces[key] = if_info
+            for idx in batch:
+                key = f"{ip}:{idx}"
+                if key not in resolved:
+                    self._unresolvable_ifindices[key] = now
+
+        if resolved:
+            self.save_interfaces()
+            logger.info(f"Targeted SNMP sync resolved {len(resolved)} observed interface(s) for {ip} ({device_id}).")
+        return len(resolved)
+
     def get_interface(self, exporter_ip: str, if_index: int) -> Dict[str, Any]:
-        key = f"{exporter_ip}:{if_index}"
+        if_idx = int(if_index or 0)
+        if exporter_ip and exporter_ip != "0.0.0.0" and if_idx > 0:
+            obs_set = self.observed_ifindices.setdefault(exporter_ip, set())
+            if len(obs_set) < 4096:
+                obs_set.add(if_idx)
+
+        key = f"{exporter_ip}:{if_idx}"
         if key in self.interfaces:
             return self.interfaces[key]
 
-        # Dynamic fallback for interfaces not yet explicitly declared
+        # Honest fallback for interfaces not yet resolved via SNMP
         dev = self.get_device(exporter_ip)
-        vendor = dev.get("vendor", "Generic") if dev else "Generic"
-        pfx = "ge-0/0/" if vendor == "Juniper" else ("100GE1/0/" if vendor == "Huawei" else "Gi0/0/0/")
         return {
             "device_id": dev.get("device_id", "unknown") if dev else "dev-unknown",
             "device_ip": exporter_ip,
-            "if_index": if_index,
-            "name": f"{pfx}{if_index}",
-            "alias": f"Interface {if_index}",
-            "type": "Data",
+            "if_index": if_idx,
+            "name": f"ifIndex-{if_idx}",
+            "alias": "",
+            "type": "Flow-Observed",
             "speed_bps": 100_000_000_000,
             "speed_readable": "100GE",
             "status": "UP",

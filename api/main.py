@@ -160,8 +160,9 @@ async def attack_campaign_worker():
 _snmp_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="snmp")
 
 async def snmp_polling_worker():
-    """Periodically polls SNMPv2c interface stats & descriptions in a dedicated executor."""
-    await asyncio.sleep(15)
+    """Periodically polls SNMPv2c interface stats & rapidly resolves newly observed ifIndices."""
+    await asyncio.sleep(5)
+    last_full_poll: Dict[str, float] = {}
     while True:
         try:
             loop = asyncio.get_running_loop()
@@ -170,16 +171,21 @@ async def snmp_polling_worker():
                 snmp_cache.prune_inactive_devices(max_idle_seconds=idle_timeout)
             now_ts = int(time.time())
             for dev_id, dev in list(snmp_cache.devices.items()):
-                if dev.get("snmp_enabled") and dev.get("snmp_community"):
-                    if now_ts < int(dev.get("next_poll_after") or 0):
-                        continue
-                    await loop.run_in_executor(_snmp_executor, snmp_cache.poll_device_and_update, dev_id, 1.0)
-            await asyncio.sleep(120)
+                if not (dev.get("snmp_enabled") and dev.get("snmp_community")):
+                    continue
+                if now_ts < int(dev.get("next_poll_after") or 0):
+                    continue
+                if (now_ts - last_full_poll.get(dev_id, 0.0)) >= 120:
+                    await loop.run_in_executor(_snmp_executor, snmp_cache.poll_device_and_update, dev_id, 2.0)
+                    last_full_poll[dev_id] = time.time()
+                else:
+                    await loop.run_in_executor(_snmp_executor, snmp_cache.sync_missing_observed_interfaces, dev_id, 1.5)
+            await asyncio.sleep(15)
         except asyncio.CancelledError:
             break
         except Exception as e:
             logger.debug(f"SNMP polling loop error: {e}")
-            await asyncio.sleep(120)
+            await asyncio.sleep(15)
 
 async def retention_worker():
     """Periodically trims raw_flows beyond raw_retention_hours while keeping 1m rollups."""
@@ -434,6 +440,33 @@ def get_interface_history(
         end_time=end_time,
     )
 
+@app.get("/api/v1/subnets/history")
+async def get_subnet_history(
+    subnet: str = Query(...),
+    minutes: int = 60,
+    start_time: str = None,
+    end_time: str = None,
+    device_name: str = None,
+    in_if_name: str = None,
+):
+    key = f"sub_hist:{subnet}:{minutes}:{start_time or ''}:{end_time or ''}:{device_name or ''}:{in_if_name or ''}"
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        None,
+        lambda: _ttl_get(
+            key,
+            10.0,
+            lambda: pattern_engine.get_subnet_history(
+                subnet=subnet,
+                minutes=minutes,
+                start_time=start_time,
+                end_time=end_time,
+                device_name=device_name,
+                in_if_name=in_if_name,
+            ),
+        ),
+    )
+
 @app.get("/api/v1/interfaces/utilization/export")
 def export_interface_utilization_csv(
     minutes: int = 60,
@@ -613,7 +646,7 @@ async def configure_device_snmp(device_id: str, request: Request):
     poll_result = None
     if req.get("poll_now") and dev.get("snmp_enabled"):
         loop = asyncio.get_running_loop()
-        poll_result = await loop.run_in_executor(_snmp_executor, snmp_cache.poll_device_and_update, device_id, 1.5)
+        poll_result = await loop.run_in_executor(_snmp_executor, snmp_cache.poll_device_and_update, device_id, 2.5)
 
     safe_dev = dict(dev)
     comm = safe_dev.pop("snmp_community", "")
@@ -624,7 +657,7 @@ async def configure_device_snmp(device_id: str, request: Request):
 async def poll_device_snmp_endpoint(device_id: str):
     """Triggers an immediate SNMPv2c poll for interface descriptions, speeds, and traffic counters."""
     loop = asyncio.get_running_loop()
-    result = await loop.run_in_executor(_snmp_executor, snmp_cache.poll_device_and_update, device_id, 1.5)
+    result = await loop.run_in_executor(_snmp_executor, snmp_cache.poll_device_and_update, device_id, 2.5)
     if result.get("status") != "SUCCESS":
         return JSONResponse(status_code=400, content=result)
     return result

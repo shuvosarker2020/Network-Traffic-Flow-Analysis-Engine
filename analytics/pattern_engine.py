@@ -252,12 +252,16 @@ class TrafficPatternEngine:
                     dev_id = meta.get("device_id") or snmp_cache.device_by_ip.get(meta.get("device_ip", ""), {}).get("device_id")
                     if_idx = meta.get("if_index")
                     if dev_id and if_idx is not None:
-                        matched_if_pairs.append(f"(device_id = '{dev_id}' AND in_ifindex = {int(if_idx)})")
+                        idx_i = int(if_idx)
+                        matched_if_pairs.append(f"(device_id = '{dev_id}' AND (in_ifindex = {idx_i} OR out_ifindex = {idx_i}))")
+            if if_q.startswith("ifindex-") and if_q[8:].isdigit():
+                raw_idx = int(if_q[8:])
+                matched_if_pairs.append(f"(in_ifindex = {raw_idx} OR out_ifindex = {raw_idx})")
             if matched_if_pairs:
                 or_clause = " OR ".join(matched_if_pairs[:100])
-                clauses.append(f"({or_clause} OR LOWER(in_if_name) LIKE '%{safe_if}%')")
+                clauses.append(f"({or_clause} OR LOWER(in_if_name) LIKE '%{safe_if}%' OR LOWER(out_if_name) LIKE '%{safe_if}%')")
             else:
-                clauses.append(f"LOWER(in_if_name) LIKE '%{safe_if}%'")
+                clauses.append(f"(LOWER(in_if_name) LIKE '%{safe_if}%' OR LOWER(out_if_name) LIKE '%{safe_if}%')")
         if criteria.get("out_if_name"):
             out_q = str(criteria["out_if_name"]).strip().replace("'", "''").lower()
             clauses.append(f"LOWER(out_if_name) LIKE '%{out_q}%'")
@@ -272,13 +276,14 @@ class TrafficPatternEngine:
                     dev_id = meta.get("device_id") or snmp_cache.device_by_ip.get(meta.get("device_ip", ""), {}).get("device_id")
                     if_idx = meta.get("if_index")
                     if dev_id and if_idx is not None:
-                        matched_pairs.append(f"(device_id = '{dev_id}' AND in_ifindex = {int(if_idx)})")
+                        idx_i = int(if_idx)
+                        matched_pairs.append(f"(device_id = '{dev_id}' AND (in_ifindex = {idx_i} OR out_ifindex = {idx_i}))")
             safe_desc = desc_q.replace("'", "''")
             if matched_pairs:
                 or_clause = " OR ".join(matched_pairs[:100])
-                clauses.append(f"({or_clause} OR LOWER(in_if_name) LIKE '%{safe_desc}%')")
+                clauses.append(f"({or_clause} OR LOWER(in_if_name) LIKE '%{safe_desc}%' OR LOWER(out_if_name) LIKE '%{safe_desc}%')")
             else:
-                clauses.append(f"LOWER(in_if_name) LIKE '%{safe_desc}%'")
+                clauses.append(f"(LOWER(in_if_name) LIKE '%{safe_desc}%' OR LOWER(out_if_name) LIKE '%{safe_desc}%')")
 
         # 5. Country Filters
         if criteria.get("src_country"):
@@ -405,18 +410,21 @@ class TrafficPatternEngine:
         # 5. Interface Utilization in this pattern (enriched with SNMP descriptions & capacity)
         sql_interfaces = f"""
         SELECT 
-            device_id, device_name, in_ifindex, in_if_name, out_if_name, site,
+            device_id, MAX(device_name) AS device_name,
+            COALESCE(NULLIF(in_ifindex, 0), out_ifindex) AS in_ifindex,
+            MAX(COALESCE(NULLIF(in_if_name, ''), out_if_name)) AS in_if_name,
+            MAX(out_if_name) AS out_if_name, MAX(site) AS site,
             SUM(bytes) AS bytes,
             ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
             SUM(packets) AS packets
         FROM {src_table}
-        WHERE {where_clause}
-        GROUP BY device_id, device_name, in_ifindex, in_if_name, out_if_name, site
+        WHERE {where_clause} AND (in_ifindex > 0 OR out_ifindex > 0)
+        GROUP BY device_id, COALESCE(NULLIF(in_ifindex, 0), out_ifindex)
         ORDER BY bytes DESC
-        LIMIT 15;
+        LIMIT 25;
         """
         top_interfaces = self.storage.query(sql_interfaces)
-        from enrichment.snmp_cache import snmp_cache
+        from enrichment.snmp_cache import snmp_cache, clean_stored_if_name
         narrowing_keys = (
             "src_ip", "dst_ip", "src_prefix", "dst_prefix", "src_as", "dst_as",
             "protocol", "port", "src_port", "dst_port", "application", "dscp", "flow_direction"
@@ -425,7 +433,8 @@ class TrafficPatternEngine:
         for iface in top_interfaces:
             dev = snmp_cache.devices.get(iface.get("device_id", ""), {})
             dev_ip = dev.get("ip", "0.0.0.0")
-            meta = snmp_cache.get_interface(dev_ip, int(iface.get("in_ifindex") or 0))
+            if_idx = int(iface.get("in_ifindex") or 0)
+            meta = snmp_cache.get_interface(dev_ip, if_idx)
             speed_bps = meta.get("speed_bps", 100_000_000_000)
             flow_mbps = float(iface.get("mbps") or 0.0)
             snmp_in_mbps = float(meta.get("snmp_in_mbps") or 0.0)
@@ -434,8 +443,13 @@ class TrafficPatternEngine:
                 flow_mbps = iface["mbps"]
             util_pct = round(min(100.0, ((flow_mbps * 1_000_000.0) / max(1, speed_bps)) * 100.0), 2)
             iface["device_name"] = dev.get("hostname") or iface.get("device_name")
-            iface["in_if_name"] = meta.get("name") or iface.get("in_if_name")
-            iface["if_alias"] = meta.get("alias", "")
+            if meta.get("type") == "SNMP-Polled":
+                iface["in_if_name"] = meta.get("name") or f"ifIndex-{if_idx}"
+                raw_alias = str(meta.get("alias") or "").strip()
+                iface["if_alias"] = "" if raw_alias.startswith("Interface ") else raw_alias
+            else:
+                iface["in_if_name"] = clean_stored_if_name(iface.get("in_if_name", ""), if_idx)
+                iface["if_alias"] = ""
             iface["speed_readable"] = meta.get("speed_readable", "100GE")
             iface["utilization_pct"] = max(util_pct, float(meta.get("snmp_in_util_pct") or 0.0))
             iface["snmp_in_mbps"] = snmp_in_mbps
@@ -471,14 +485,14 @@ class TrafficPatternEngine:
             {dst_p24_col} AS dst_prefix,
             device_id,
             MAX(device_name) AS device_name,
-            in_ifindex,
-            MAX(in_if_name) AS in_if_name,
+            COALESCE(NULLIF(in_ifindex, 0), out_ifindex) AS in_ifindex,
+            MAX(COALESCE(NULLIF(in_if_name, ''), out_if_name)) AS in_if_name,
             SUM(bytes) AS bytes,
             ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
             SUM(packets) AS packets
         FROM {src_table}
-        WHERE {where_clause}
-        GROUP BY dst_prefix, device_id, in_ifindex
+        WHERE {where_clause} AND (in_ifindex > 0 OR out_ifindex > 0)
+        GROUP BY dst_prefix, device_id, COALESCE(NULLIF(in_ifindex, 0), out_ifindex)
         ORDER BY bytes DESC
         LIMIT 20;
         """
@@ -486,10 +500,16 @@ class TrafficPatternEngine:
         for pif in top_prefix_to_interface:
             dev = snmp_cache.devices.get(pif.get("device_id", ""), {})
             dev_ip = dev.get("ip", "0.0.0.0")
-            meta = snmp_cache.get_interface(dev_ip, int(pif.get("in_ifindex") or 0))
+            if_idx = int(pif.get("in_ifindex") or 0)
+            meta = snmp_cache.get_interface(dev_ip, if_idx)
             pif["device_name"] = dev.get("hostname") or pif.get("device_name") or pif.get("device_id")
-            pif["in_if_name"] = meta.get("name") or pif.get("in_if_name") or f"if-{pif.get('in_ifindex', 0)}"
-            pif["if_alias"] = (meta.get("alias") or "").strip()
+            if meta.get("type") == "SNMP-Polled":
+                pif["in_if_name"] = meta.get("name") or f"ifIndex-{if_idx}"
+                raw_alias = str(meta.get("alias") or "").strip()
+                pif["if_alias"] = "" if raw_alias.startswith("Interface ") else raw_alias
+            else:
+                pif["in_if_name"] = clean_stored_if_name(pif.get("in_if_name", ""), if_idx)
+                pif["if_alias"] = ""
 
         # 6-8. Country, Application & Upstream Breakdown (skipped in lightweight UI mode)
         top_countries = []
@@ -1142,12 +1162,12 @@ class TrafficPatternEngine:
         )
         is_traffic_filtered = any(bool(criteria.get(k)) for k in narrowing_keys)
 
-        # 1a. Single-scan per-(device_id, in_ifindex) totals + exact span/totals
+        # 1a. Single-scan per-(device_id, eff_ifindex) totals including inbound & outbound-only NetStream interfaces
         sql_iface_totals = f"""
         SELECT
             device_id,
-            in_ifindex,
-            MAX(in_if_name) AS in_if_name,
+            COALESCE(NULLIF(in_ifindex, 0), out_ifindex) AS in_ifindex,
+            MAX(COALESCE(NULLIF(in_if_name, ''), out_if_name)) AS in_if_name,
             MAX(COALESCE(NULLIF(site, ''), 'Core Backbone')) AS site_entity,
             MAX(COALESCE(NULLIF(device_name, ''), device_id)) AS device_entity,
             SUM(bytes) AS bytes,
@@ -1156,8 +1176,8 @@ class TrafficPatternEngine:
             MIN(timestamp) AS min_ts,
             MAX(timestamp) AS max_ts
         FROM {src_table}
-        WHERE {where_clause} AND in_ifindex > 0
-        GROUP BY device_id, in_ifindex
+        WHERE {where_clause} AND (in_ifindex > 0 OR out_ifindex > 0)
+        GROUP BY device_id, COALESCE(NULLIF(in_ifindex, 0), out_ifindex)
         HAVING SUM(bytes) > 0
         ORDER BY bytes DESC;
         """
@@ -1204,7 +1224,7 @@ class TrafficPatternEngine:
         total_mbps = round((total_bytes_exact * 8.0) / (actual_span * 1_000_000.0), 2)
         total_pps = int(round(total_packets_exact / actual_span))
 
-        from enrichment.snmp_cache import snmp_cache
+        from enrichment.snmp_cache import snmp_cache, clean_stored_if_name
         iface_target = {}
         total_flow_mbps_all = 0.0
         total_target_mbps_all = 0.0
@@ -1217,16 +1237,23 @@ class TrafficPatternEngine:
             ir_bytes = int(ir.get("bytes") or 0)
             ir_fc = int(ir.get("flow_count") or 0)
             dev_tot_b = dev_totals.get(dev_id, 0)
-            # Keep only active NetFlow/NetStream-enabled interfaces (>=2 flows and >=0.2% of that router's traffic, always keeping top interface per device)
+            # Keep active NetFlow/NetStream interfaces (up to 50 per device; filter single-flow stray noise <0.01%)
+            if dev_added_cnt.get(dev_id, 0) >= 50:
+                continue
             if total_flows_exact > 100 and dev_added_cnt.get(dev_id, 0) >= 1:
-                if ir_fc < 2 or (dev_tot_b > 0 and ir_bytes < (dev_tot_b * 0.002)):
+                if ir_fc < 2 and dev_tot_b > 0 and ir_bytes < (dev_tot_b * 0.0001):
                     continue
             dev = snmp_cache.devices.get(dev_id, {})
             dev_ip = dev.get("ip", "0.0.0.0")
             if_meta = snmp_cache.get_interface(dev_ip, if_idx)
-            if_name = if_meta.get("name") or ir.get("in_if_name") or f"if-{if_idx}"
-            if_alias = (if_meta.get("alias") or "").strip()
-            if_label = f"{if_name} ({if_alias})" if (if_alias and not if_alias.startswith("Interface ")) else if_name
+            if if_meta.get("type") == "SNMP-Polled":
+                if_name = if_meta.get("name") or f"ifIndex-{if_idx}"
+                raw_alias = str(if_meta.get("alias") or "").strip()
+                if_alias = "" if raw_alias.startswith("Interface ") else raw_alias
+            else:
+                if_name = clean_stored_if_name(ir.get("in_if_name", ""), if_idx)
+                if_alias = ""
+            if_label = f"{if_name} ({if_alias})" if if_alias else if_name
             dev_entity = dev.get("hostname") or ir.get("device_entity") or dev_id
             ir_packets = int(ir.get("packets") or 0)
             flow_mbps = round((ir_bytes * 8.0) / (actual_span * 1_000_000.0), 2)
@@ -1264,7 +1291,7 @@ class TrafficPatternEngine:
 
         if use_agg:
             flows_source_sql = "flows_1m_agg"
-            flows_where_sql = f"WHERE {where_clause} AND in_ifindex > 0"
+            flows_where_sql = f"WHERE {where_clause} AND (in_ifindex > 0 OR out_ifindex > 0)"
         else:
             top_devs = sorted(dev_totals.items(), key=lambda x: x[1], reverse=True)[:8]
             if top_devs:
@@ -1272,12 +1299,12 @@ class TrafficPatternEngine:
                 for did, _ in top_devs:
                     safe_did = str(did).replace("'", "''")
                     unions.append(
-                        f"(SELECT device_id, in_ifindex, src_as, src_as_name, dst_ip, application, flow_direction, bytes, packets "
-                        f"FROM raw_flows WHERE {where_clause} AND in_ifindex > 0 AND device_id = '{safe_did}' ORDER BY bytes DESC LIMIT 50000)"
+                        f"(SELECT device_id, in_ifindex, out_ifindex, src_as, src_as_name, dst_ip, application, flow_direction, bytes, packets "
+                        f"FROM raw_flows WHERE {where_clause} AND (in_ifindex > 0 OR out_ifindex > 0) AND device_id = '{safe_did}' ORDER BY bytes DESC LIMIT 50000)"
                     )
                 flows_source_sql = f"({' UNION ALL '.join(unions)}) AS bounded_raw"
             else:
-                flows_source_sql = f"(SELECT device_id, in_ifindex, src_as, src_as_name, dst_ip, application, flow_direction, bytes, packets FROM raw_flows WHERE {where_clause} AND in_ifindex > 0 ORDER BY bytes DESC LIMIT 50000) AS bounded_raw"
+                flows_source_sql = f"(SELECT device_id, in_ifindex, out_ifindex, src_as, src_as_name, dst_ip, application, flow_direction, bytes, packets FROM raw_flows WHERE {where_clause} AND (in_ifindex > 0 OR out_ifindex > 0) ORDER BY bytes DESC LIMIT 50000) AS bounded_raw"
             flows_where_sql = ""
 
         sql_flows = f"""
@@ -1288,7 +1315,7 @@ class TrafficPatternEngine:
             FROM (
                 SELECT 
                     device_id,
-                    in_ifindex,
+                    COALESCE(NULLIF(in_ifindex, 0), out_ifindex) AS in_ifindex,
                     COALESCE(NULLIF(src_as_name, ''), 'AS' || src_as::VARCHAR, 'Internal Network') AS src_entity,
                     {dst_prefix_expr} AS dst_prefix,
                     MAX(application) AS application,
@@ -1298,7 +1325,7 @@ class TrafficPatternEngine:
                     ROUND(SUM(packets) * 1.0 / {actual_span}, 0) AS pps
                 FROM {flows_source_sql}
                 {flows_where_sql}
-                GROUP BY device_id, in_ifindex, src_entity, dst_prefix, flow_direction
+                GROUP BY device_id, COALESCE(NULLIF(in_ifindex, 0), out_ifindex), src_entity, dst_prefix, flow_direction
                 {having_clause}
             ) agg
         ) ranked
@@ -1647,4 +1674,186 @@ class TrafficPatternEngine:
             "total_gbps": total_gbps,
             "total_mbps": total_mbps,
             "flows": rows
+        }
+
+    def get_subnet_history(
+        self,
+        subnet: str,
+        minutes: int = 60,
+        start_time: Optional[str] = None,
+        end_time: Optional[str] = None,
+        device_name: Optional[str] = None,
+        in_if_name: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Returns historical bandwidth utilization timeseries and top sources/interfaces for a destination subnet."""
+        subnet = str(subnet or "").strip()
+        criteria: Dict[str, Any] = {"time_window_minutes": minutes}
+        if start_time:
+            criteria["start_time"] = start_time
+        if end_time:
+            criteria["end_time"] = end_time
+        if device_name:
+            criteria["device_name"] = device_name
+        if in_if_name:
+            criteria["in_if_name"] = in_if_name
+
+        _, duration_sec, bucket_sec, start_iso, end_iso = self.parse_time_bounds(criteria, default_minutes=minutes)
+        base_where = self.build_where_clause(criteria, minutes=minutes)
+
+        mask_len = 32
+        if "/" in subnet:
+            try:
+                mask_len = int(subnet.split("/")[1])
+            except Exception:
+                mask_len = 24
+
+        use_agg = False
+        active_where = ""
+        if mask_len <= 24:
+            agg_clause = ""
+            if mask_len == 24:
+                try:
+                    net = ipaddress.ip_network(subnet, strict=False)
+                    agg_clause = f"dst_prefix24 = '{net.network_address}/24'"
+                except Exception:
+                    agg_clause = ""
+            else:
+                rng = cidr_to_int_range(subnet)
+                if rng:
+                    ip_expr = ip_to_int_sql("split_part(dst_prefix24, '/', 1)")
+                    agg_clause = f"{ip_expr} BETWEEN {rng[0]} AND {rng[1]}"
+            if agg_clause:
+                cand_where = f"{base_where} AND {agg_clause}"
+                if self._has_agg_data(cand_where):
+                    use_agg = True
+                    active_where = cand_where
+
+        if not use_agg:
+            raw_criteria = dict(criteria)
+            raw_criteria["dst_prefix"] = subnet
+            active_where = self.build_where_clause(raw_criteria, minutes=minutes)
+
+        src_table = "flows_1m_agg" if use_agg else "raw_flows"
+        cnt_expr = "COALESCE(SUM(flow_count), 0)" if use_agg else "COUNT(*)"
+
+        sql_ts = f"""
+        SELECT
+            time_bucket(INTERVAL '{bucket_sec} SECOND', timestamp) AS time_point,
+            ROUND(SUM(bytes) * 8.0 / ({bucket_sec} * 1000000.0), 2) AS mbps,
+            ROUND(SUM(packets) * 1.0 / {bucket_sec}, 0) AS pps,
+            {cnt_expr} AS flows,
+            SUM(bytes) AS bytes,
+            SUM(packets) AS packets
+        FROM {src_table}
+        WHERE {active_where}
+        GROUP BY time_point
+        ORDER BY time_point ASC;
+        """
+        ts_rows = self.storage.query(sql_ts)
+
+        sql_sources = f"""
+        SELECT
+            COALESCE(NULLIF(src_as_name, ''), 'AS' || src_as::VARCHAR, 'Internal') AS src_name,
+            src_as,
+            SUM(bytes) AS bytes
+        FROM {src_table}
+        WHERE {active_where}
+        GROUP BY src_as, src_name
+        ORDER BY bytes DESC
+        LIMIT 8;
+        """
+        src_rows = self.storage.query(sql_sources)
+
+        sql_ifaces = f"""
+        SELECT
+            device_id,
+            MAX(device_name) AS device_name,
+            COALESCE(NULLIF(in_ifindex, 0), out_ifindex) AS if_index,
+            MAX(COALESCE(NULLIF(in_if_name, ''), out_if_name)) AS in_if_name,
+            SUM(bytes) AS bytes
+        FROM {src_table}
+        WHERE {active_where}
+        GROUP BY device_id, COALESCE(NULLIF(in_ifindex, 0), out_ifindex)
+        ORDER BY bytes DESC
+        LIMIT 8;
+        """
+        if_rows = self.storage.query(sql_ifaces)
+
+        total_bytes = sum(int(r.get("bytes") or 0) for r in ts_rows)
+        total_packets = sum(int(r.get("packets") or 0) for r in ts_rows)
+        total_flows = sum(int(r.get("flows") or 0) for r in ts_rows)
+
+        timeseries = []
+        mbps_vals = []
+        for r in ts_rows:
+            tp = r["time_point"].strftime("%Y-%m-%dT%H:%M:%SZ") if hasattr(r["time_point"], "strftime") else str(r["time_point"])
+            mbps_v = float(r.get("mbps") or 0.0)
+            mbps_vals.append(mbps_v)
+            timeseries.append({
+                "time_point": tp,
+                "mbps": mbps_v,
+                "pps": int(r.get("pps") or 0),
+                "flows": int(r.get("flows") or 0),
+            })
+
+        actual_span = max(60.0, float(len(ts_rows) * bucket_sec)) if ts_rows else max(60.0, float(duration_sec))
+        avg_mbps = round((total_bytes * 8.0) / (actual_span * 1_000_000.0), 2) if total_bytes > 0 else 0.0
+        avg_pps = int(round(total_packets / actual_span)) if total_packets > 0 else 0
+        current_mbps = mbps_vals[-1] if mbps_vals else 0.0
+        peak_mbps = max(mbps_vals) if mbps_vals else 0.0
+        sorted_vals = sorted(mbps_vals)
+        p95_mbps = sorted_vals[int(0.95 * (len(sorted_vals) - 1))] if sorted_vals else 0.0
+
+        from enrichment.snmp_cache import snmp_cache, clean_stored_if_name
+        top_sources = []
+        for sr in src_rows:
+            b = int(sr.get("bytes") or 0)
+            top_sources.append({
+                "src_name": sr.get("src_name") or f"AS{sr.get('src_as', 0)}",
+                "src_as": sr.get("src_as", 0),
+                "mbps": round((b * 8.0) / (actual_span * 1_000_000.0), 2),
+                "share_pct": round((b / max(1, total_bytes)) * 100.0, 2) if total_bytes > 0 else 0.0,
+            })
+
+        top_interfaces = []
+        for ir in if_rows:
+            dev_id = ir.get("device_id", "")
+            if_idx = int(ir.get("if_index") or 0)
+            dev = snmp_cache.devices.get(dev_id, {})
+            dev_ip = dev.get("ip", "0.0.0.0")
+            meta = snmp_cache.get_interface(dev_ip, if_idx)
+            dev_name = dev.get("hostname") or ir.get("device_name") or dev_id
+            if meta.get("type") == "SNMP-Polled":
+                if_name = meta.get("name") or f"ifIndex-{if_idx}"
+                raw_alias = str(meta.get("alias") or "").strip()
+                if_alias = "" if raw_alias.startswith("Interface ") else raw_alias
+            else:
+                if_name = clean_stored_if_name(ir.get("in_if_name", ""), if_idx)
+                if_alias = ""
+            b = int(ir.get("bytes") or 0)
+            top_interfaces.append({
+                "device_name": dev_name,
+                "if_name": if_name,
+                "if_alias": if_alias,
+                "mbps": round((b * 8.0) / (actual_span * 1_000_000.0), 2),
+                "share_pct": round((b / max(1, total_bytes)) * 100.0, 2) if total_bytes > 0 else 0.0,
+            })
+
+        return {
+            "subnet": subnet,
+            "start_time": start_iso,
+            "end_time": end_iso,
+            "data_source": src_table,
+            "summary": {
+                "current_mbps": current_mbps,
+                "peak_mbps": peak_mbps,
+                "avg_mbps": avg_mbps,
+                "p95_mbps": p95_mbps,
+                "total_gb": round(total_bytes / (1024.0 ** 3), 3),
+                "total_flows": total_flows,
+                "avg_pps": avg_pps,
+            },
+            "timeseries": timeseries,
+            "top_sources": top_sources,
+            "top_interfaces": top_interfaces,
         }

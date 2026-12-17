@@ -3,6 +3,21 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.10.0] - 2026-12-17
+
+### Fixed & Improved
+- **High-`ifIndex` SNMP Polling & Targeted Sync (`enrichment/snmp_poller.py`, `enrichment/snmp_cache.py`, `api/main.py`)**:
+  - Raised `snmp_walk()` limits from `256` items / `20` steps (`1.0s` timeout) to `20,000` items / `1,200` steps (`2.0s` timeout with 1 UDP timeout retry) so carrier routers with thousands of logical subinterfaces (`ifIndex 1094`, `ifIndex 1582`, etc.) resolve completely.
+  - Added `snmp_get_multi()` + `poll_specific_ifindices()` and `SNMPTelemetryCache.sync_missing_observed_interfaces()` (run every 15 seconds in `snmp_polling_worker()`) to immediately resolve flow-observed high `ifIndex` entries missing from `snmp_cache.interfaces`.
+  - Eliminated misleading fabricated vendor fallbacks (`ge-0/0/1094`, `100GE1/0/1582`, `Gi0/0/0/...`) in `get_interface()` and via `clean_stored_if_name()`, returning honest `ifIndex-{N}` labels until SNMP sync completes.
+- **Outbound NetStream & High-Scale Interface Visibility (`analytics/interface_analyzer.py`, `analytics/pattern_engine.py`)**:
+  - Included outbound-only NetStream interfaces (`COALESCE(NULLIF(in_ifindex, 0), out_ifindex)` in Sankey / PatternEngine, and merged `sql_out` + `sql_in` in `InterfaceAnalyzer.get_interface_utilization()`) so subinterfaces like `Eth-Trunk42.1650` (`ifIndex 1582`) always appear even on `40+ Gbps` core routers.
+  - Added SNMP hostname-to-`device_id` resolution to `InterfaceAnalyzer.get_interface_utilization()`.
+- **Destination Subnet Historical Bandwidth Modal (`analytics/pattern_engine.py`, `api/main.py`, `ui/index.html`, `ui/js/app.js`, `ui/js/charts.js`)**:
+  - Added `GET /api/v1/subnets/history` (`TrafficPatternEngine.get_subnet_history()`) querying `flows_1m_agg` (for `/24` and broader) or `raw_flows` for current, peak, average, 95th percentile Mbps, total GB, timeseries, top source ASNs, and top router interfaces.
+  - Added `#modal-subnet-history` with `1H / 6H / 24H / 7D / 30D` + custom datetime range, interactive ECharts dual-axis trend, breakdown tables, and one-click `"Filter Sankey by Subnet"`.
+  - Clicking any destination subnet in Sankey, Ranked Prefixes Bar Chart, Pattern Data Table, Prefix-to-Prefix Matrix, or Prefix->Interface->Device Matrix opens its historical bandwidth modal. Renamed `Ingress PoP` / `Egress PoP` table headers to `Interface (Port & Description)` / `Router / Device`.
+
 ## [2.9.1] - 2026-12-09
 
 ### Changed

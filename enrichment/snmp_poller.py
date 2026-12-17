@@ -194,7 +194,36 @@ def snmp_get(ip: str, community: str, oid: str, port: int = 161, timeout: float 
         sock.close()
 
 
-def snmp_walk(ip: str, community: str, base_oid: str, port: int = 161, timeout: float = 1.0, max_items: int = 256) -> Dict[int, Any]:
+def snmp_get_multi(ip: str, community: str, oids: List[str], port: int = 161, timeout: float = 2.0) -> Dict[str, Any]:
+    """Issues a single SNMPv2c GetRequest for up to 16 OIDs and returns {oid: value} for valid varbinds."""
+    if not oids:
+        return {}
+    req_id = int(time.time() * 1000) & 0x7FFFFFFF
+    pkt = _build_snmpv2c_packet(community, 0xA0, req_id, oids[:16])
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(timeout)
+    try:
+        sock.sendto(pkt, (ip, port))
+        resp, _ = sock.recvfrom(65535)
+        _, err_status, vbs = _decode_varbinds(resp)
+        if err_status == 0 and vbs:
+            return {oid_str: val for oid_str, val in vbs if val is not None}
+        return {}
+    except Exception:
+        return {}
+    finally:
+        sock.close()
+
+
+def snmp_walk(
+    ip: str,
+    community: str,
+    base_oid: str,
+    port: int = 161,
+    timeout: float = 2.0,
+    max_items: int = 20000,
+    max_steps: int = 1200,
+) -> Dict[int, Any]:
     """Walks an IF-MIB table column keyed by integer ifIndex using GetBulkRequest."""
     results: Dict[int, Any] = {}
     current_oid = base_oid
@@ -205,18 +234,29 @@ def snmp_walk(ip: str, community: str, base_oid: str, port: int = 161, timeout: 
     sock.settimeout(timeout)
     try:
         steps = 0
-        while steps < 20 and len(results) < max_items:
+        while steps < max_steps and len(results) < max_items:
             steps += 1
-            req_id = (req_id + 1) & 0x7FFFFFFF
-            pkt = _build_snmpv2c_packet(community, 0xA5, req_id, [current_oid], max_repetitions=25)
-            sock.sendto(pkt, (ip, port))
-            resp, _ = sock.recvfrom(65535)
-            _, err_status, vbs = _decode_varbinds(resp)
+            vbs = None
+            err_status = 0
+            for attempt in range(2):
+                req_id = (req_id + 1) & 0x7FFFFFFF
+                pkt = _build_snmpv2c_packet(community, 0xA5, req_id, [current_oid], max_repetitions=25)
+                try:
+                    sock.sendto(pkt, (ip, port))
+                    resp, _ = sock.recvfrom(65535)
+                    _, err_status, vbs = _decode_varbinds(resp)
+                    break
+                except socket.timeout:
+                    if attempt == 1:
+                        raise
             if err_status != 0 or not vbs:
                 break
 
             reached_end = False
             for oid_str, val in vbs:
+                if oid_str == current_oid:
+                    reached_end = True
+                    break
                 if val is None or not oid_str.startswith(prefix):
                     reached_end = True
                     break
@@ -252,7 +292,124 @@ def _format_speed_readable(speed_bps: int) -> str:
     return "1GE"
 
 
-def poll_device_snmp(ip: str, community: str, port: int = 161, timeout: float = 1.0, prev_interfaces: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
+def _build_interface_entry(
+    ip: str,
+    idx: int,
+    name: str,
+    alias: str,
+    high_mbps: Optional[Any],
+    raw_bps: Optional[Any],
+    oper_code: Optional[Any],
+    in_oct: Optional[Any],
+    out_oct: Optional[Any],
+    now: float,
+    prev_interfaces: Dict[str, Dict[str, Any]],
+) -> Dict[str, Any]:
+    if high_mbps and int(high_mbps) > 0:
+        speed_bps = int(high_mbps) * 1_000_000
+    elif raw_bps and int(raw_bps) > 0:
+        speed_bps = int(raw_bps)
+    else:
+        speed_bps = 10_000_000_000  # 10G fallback
+
+    oper_status = "UP" if (oper_code if oper_code is not None else 1) == 1 else "DOWN"
+    key = f"{ip}:{idx}"
+    prev = prev_interfaces.get(key, {})
+
+    snmp_in_mbps = prev.get("snmp_in_mbps", 0.0)
+    snmp_out_mbps = prev.get("snmp_out_mbps", 0.0)
+    snmp_in_util_pct = prev.get("snmp_in_util_pct", 0.0)
+    snmp_out_util_pct = prev.get("snmp_out_util_pct", 0.0)
+
+    prev_ts = prev.get("last_poll_ts")
+    prev_in = prev.get("last_in_octets")
+    prev_out = prev.get("last_out_octets")
+    if prev_ts and now > prev_ts and in_oct is not None and prev_in is not None and in_oct >= prev_in:
+        dt = now - prev_ts
+        in_bps = ((in_oct - prev_in) * 8.0) / dt
+        snmp_in_mbps = round(in_bps / 1_000_000.0, 2)
+        snmp_in_util_pct = round(min(100.0, (in_bps / max(1, speed_bps)) * 100.0), 2)
+    if prev_ts and now > prev_ts and out_oct is not None and prev_out is not None and out_oct >= prev_out:
+        dt = now - prev_ts
+        out_bps = ((out_oct - prev_out) * 8.0) / dt
+        snmp_out_mbps = round(out_bps / 1_000_000.0, 2)
+        snmp_out_util_pct = round(min(100.0, (out_bps / max(1, speed_bps)) * 100.0), 2)
+
+    return {
+        "device_ip": ip,
+        "if_index": idx,
+        "name": name,
+        "alias": alias,
+        "type": "SNMP-Polled",
+        "speed_bps": speed_bps,
+        "speed_readable": _format_speed_readable(speed_bps),
+        "status": oper_status,
+        "snmp_in_mbps": snmp_in_mbps,
+        "snmp_out_mbps": snmp_out_mbps,
+        "snmp_in_util_pct": snmp_in_util_pct,
+        "snmp_out_util_pct": snmp_out_util_pct,
+        "last_in_octets": in_oct,
+        "last_out_octets": out_oct,
+        "last_poll_ts": now,
+    }
+
+
+def poll_specific_ifindices(
+    ip: str,
+    community: str,
+    if_indices: List[int],
+    port: int = 161,
+    timeout: float = 2.0,
+    prev_interfaces: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Directly queries IF-MIB metadata and 64-bit counters for specific ifIndex values via SNMP GetRequest."""
+    now = time.time()
+    prev_interfaces = prev_interfaces or {}
+    resolved: Dict[str, Dict[str, Any]] = {}
+    for raw_idx in if_indices:
+        idx = int(raw_idx or 0)
+        if idx <= 0:
+            continue
+        oids = [
+            f"{OID_IF_NAME}.{idx}",
+            f"{OID_IF_DESCR}.{idx}",
+            f"{OID_IF_ALIAS}.{idx}",
+            f"{OID_IF_HIGH_SPEED}.{idx}",
+            f"{OID_IF_SPEED}.{idx}",
+            f"{OID_IF_OPER_STATUS}.{idx}",
+            f"{OID_IF_HC_IN_OCTETS}.{idx}",
+            f"{OID_IF_HC_OUT_OCTETS}.{idx}",
+        ]
+        vals = snmp_get_multi(ip, community, oids, port=port, timeout=timeout)
+        name_val = vals.get(f"{OID_IF_NAME}.{idx}") or vals.get(f"{OID_IF_DESCR}.{idx}")
+        if not name_val or not str(name_val).strip():
+            continue
+        name = str(name_val).strip()
+        alias = str(vals.get(f"{OID_IF_ALIAS}.{idx}") or "").strip()
+        resolved[f"{ip}:{idx}"] = _build_interface_entry(
+            ip=ip,
+            idx=idx,
+            name=name,
+            alias=alias,
+            high_mbps=vals.get(f"{OID_IF_HIGH_SPEED}.{idx}"),
+            raw_bps=vals.get(f"{OID_IF_SPEED}.{idx}"),
+            oper_code=vals.get(f"{OID_IF_OPER_STATUS}.{idx}"),
+            in_oct=vals.get(f"{OID_IF_HC_IN_OCTETS}.{idx}"),
+            out_oct=vals.get(f"{OID_IF_HC_OUT_OCTETS}.{idx}"),
+            now=now,
+            prev_interfaces=prev_interfaces,
+        )
+    return resolved
+
+
+def poll_device_snmp(
+    ip: str,
+    community: str,
+    port: int = 161,
+    timeout: float = 2.0,
+    prev_interfaces: Optional[Dict[str, Dict[str, Any]]] = None,
+    extra_ifindices: Optional[List[int]] = None,
+) -> Dict[str, Any]:
     """
     Polls a router via SNMPv2c for sysName, interface names, descriptions (ifAlias),
     speeds (ifHighSpeed / ifSpeed), operStatus, and 64-bit byte counters.
@@ -261,85 +418,55 @@ def poll_device_snmp(ip: str, community: str, port: int = 161, timeout: float = 
     now = time.time()
     prev_interfaces = prev_interfaces or {}
 
-    # Fast reachability & community check first (1.0s max)
+    # Fast reachability & community check first
     sys_name = snmp_get(ip, community, OID_SYS_NAME, port=port, timeout=timeout)
 
     if_names = _safe_walk(ip, community, OID_IF_NAME, port, timeout)
     if_descrs = {} if if_names else _safe_walk(ip, community, OID_IF_DESCR, port, timeout)
 
     all_indices = sorted(set(if_names.keys()) | set(if_descrs.keys()))
-    if not all_indices:
-        return {
-            "sys_name": str(sys_name).strip() if sys_name else None,
-            "interface_count": 0,
-            "interfaces": {},
-            "polled_at": int(now),
-        }
-
-    if_aliases = _safe_walk(ip, community, OID_IF_ALIAS, port, timeout)
-    if_high_speeds = _safe_walk(ip, community, OID_IF_HIGH_SPEED, port, timeout)
-    if_speeds = {} if if_high_speeds else _safe_walk(ip, community, OID_IF_SPEED, port, timeout)
-    if_statuses = _safe_walk(ip, community, OID_IF_OPER_STATUS, port, timeout)
-    in_octets = _safe_walk(ip, community, OID_IF_HC_IN_OCTETS, port, timeout)
-    out_octets = _safe_walk(ip, community, OID_IF_HC_OUT_OCTETS, port, timeout)
     interfaces: Dict[str, Dict[str, Any]] = {}
 
-    for idx in all_indices:
-        name = str(if_names.get(idx) or if_descrs.get(idx) or f"if-{idx}").strip()
-        alias = str(if_aliases.get(idx) or "").strip()
-        high_mbps = if_high_speeds.get(idx)
-        raw_bps = if_speeds.get(idx)
-        if high_mbps and int(high_mbps) > 0:
-            speed_bps = int(high_mbps) * 1_000_000
-        elif raw_bps and int(raw_bps) > 0:
-            speed_bps = int(raw_bps)
-        else:
-            speed_bps = 10_000_000_000  # 10G fallback
+    if all_indices:
+        if_aliases = _safe_walk(ip, community, OID_IF_ALIAS, port, timeout)
+        if_high_speeds = _safe_walk(ip, community, OID_IF_HIGH_SPEED, port, timeout)
+        if_speeds = {} if if_high_speeds else _safe_walk(ip, community, OID_IF_SPEED, port, timeout)
+        if_statuses = _safe_walk(ip, community, OID_IF_OPER_STATUS, port, timeout)
+        in_octets = _safe_walk(ip, community, OID_IF_HC_IN_OCTETS, port, timeout)
+        out_octets = _safe_walk(ip, community, OID_IF_HC_OUT_OCTETS, port, timeout)
 
-        oper_code = if_statuses.get(idx, 1)
-        oper_status = "UP" if oper_code == 1 else "DOWN"
+        for idx in all_indices:
+            name = str(if_names.get(idx) or if_descrs.get(idx) or f"ifIndex-{idx}").strip()
+            alias = str(if_aliases.get(idx) or "").strip()
+            interfaces[f"{ip}:{idx}"] = _build_interface_entry(
+                ip=ip,
+                idx=idx,
+                name=name,
+                alias=alias,
+                high_mbps=if_high_speeds.get(idx),
+                raw_bps=if_speeds.get(idx),
+                oper_code=if_statuses.get(idx),
+                in_oct=in_octets.get(idx),
+                out_oct=out_octets.get(idx),
+                now=now,
+                prev_interfaces=prev_interfaces,
+            )
 
-        in_oct = in_octets.get(idx)
-        out_oct = out_octets.get(idx)
-        key = f"{ip}:{idx}"
-        prev = prev_interfaces.get(key, {})
-
-        snmp_in_mbps = prev.get("snmp_in_mbps", 0.0)
-        snmp_out_mbps = prev.get("snmp_out_mbps", 0.0)
-        snmp_in_util_pct = prev.get("snmp_in_util_pct", 0.0)
-        snmp_out_util_pct = prev.get("snmp_out_util_pct", 0.0)
-
-        prev_ts = prev.get("last_poll_ts")
-        prev_in = prev.get("last_in_octets")
-        prev_out = prev.get("last_out_octets")
-        if prev_ts and now > prev_ts and in_oct is not None and prev_in is not None and in_oct >= prev_in:
-            dt = now - prev_ts
-            in_bps = ((in_oct - prev_in) * 8.0) / dt
-            snmp_in_mbps = round(in_bps / 1_000_000.0, 2)
-            snmp_in_util_pct = round(min(100.0, (in_bps / max(1, speed_bps)) * 100.0), 2)
-        if prev_ts and now > prev_ts and out_oct is not None and prev_out is not None and out_oct >= prev_out:
-            dt = now - prev_ts
-            out_bps = ((out_oct - prev_out) * 8.0) / dt
-            snmp_out_mbps = round(out_bps / 1_000_000.0, 2)
-            snmp_out_util_pct = round(min(100.0, (out_bps / max(1, speed_bps)) * 100.0), 2)
-
-        interfaces[key] = {
-            "device_ip": ip,
-            "if_index": idx,
-            "name": name,
-            "alias": alias or f"Interface {name}",
-            "type": "SNMP-Polled",
-            "speed_bps": speed_bps,
-            "speed_readable": _format_speed_readable(speed_bps),
-            "status": oper_status,
-            "snmp_in_mbps": snmp_in_mbps,
-            "snmp_out_mbps": snmp_out_mbps,
-            "snmp_in_util_pct": snmp_in_util_pct,
-            "snmp_out_util_pct": snmp_out_util_pct,
-            "last_in_octets": in_oct,
-            "last_out_octets": out_oct,
-            "last_poll_ts": now,
-        }
+    if extra_ifindices:
+        missing = [
+            int(i) for i in extra_ifindices
+            if int(i or 0) > 0 and f"{ip}:{int(i)}" not in interfaces
+        ]
+        if missing:
+            targeted = poll_specific_ifindices(
+                ip=ip,
+                community=community,
+                if_indices=missing[:200],
+                port=port,
+                timeout=timeout,
+                prev_interfaces=prev_interfaces,
+            )
+            interfaces.update(targeted)
 
     return {
         "sys_name": str(sys_name).strip() if sys_name else None,

@@ -386,6 +386,8 @@ async function loadPeering() {
 let currentIfStatusFilter = '';
 let activeIfHistoryCtx = null;
 let chartInterfaceHistory = null;
+let activeSubnetHistoryCtx = null;
+let chartSubnetHistory = null;
 
 function formatRateMbps(mbps) {
   const v = Number(mbps || 0);
@@ -1308,14 +1310,20 @@ function renderPatternTable(rows) {
   const tbody = document.getElementById('view-table-body');
   if (!tbody) return;
 
-  tbody.innerHTML = rows.map(r => `
+  tbody.innerHTML = rows.map(r => {
+    const isLongTail = String(r.dst_prefix || '').startsWith('Other ');
+    const safePfx = String(r.dst_prefix || '').replace(/'/g, "\\'");
+    const pfxCell = isLongTail
+      ? `<span class="text-slate-400">${r.dst_prefix}</span>`
+      : `<button onclick="openSubnetHistoryModal('${safePfx}')" class="px-2 py-0.5 rounded bg-purple-500/15 hover:bg-purple-500/30 border border-purple-500/30 text-purple-300 hover:text-purple-200 font-semibold inline-flex items-center space-x-1 transition" title="View historical BW utilization for ${r.dst_prefix}"><i class="fa-solid fa-chart-area text-[10px]"></i><span>${r.dst_prefix}</span></button>`;
+    return `
     <tr class="hover:bg-slate-800/40 transition">
       <td class="py-2.5 px-3 text-slate-500 font-mono text-[11px]">${r.rank}</td>
       <td class="py-2.5 px-3 font-semibold text-cyan-400 font-mono">${r.src_entity}</td>
       <td class="py-2.5 px-3"><span class="px-2 py-0.5 rounded text-[10px] font-bold ${getInterconnectBadge(r.interconnect)}">${r.interconnect}</span></td>
       <td class="py-2.5 px-3 text-slate-300 font-mono font-semibold">${r.ingress_site}</td>
       <td class="py-2.5 px-3 text-slate-400 font-mono">${r.egress_site}</td>
-      <td class="py-2.5 px-3 text-purple-400 font-mono font-semibold">${r.dst_prefix}</td>
+      <td class="py-2.5 px-3 font-mono">${pfxCell}</td>
       <td class="py-2.5 px-3 text-slate-300">${r.application}</td>
       <td class="py-2.5 px-3 text-right font-mono font-bold text-cyan-400">${Number(r.mbps).toLocaleString()} Mbps</td>
       <td class="py-2.5 px-3 text-right font-mono text-emerald-400 font-bold">${r.total_gb} GB</td>
@@ -1328,8 +1336,8 @@ function renderPatternTable(rows) {
           <span class="text-[11px] font-mono text-slate-300 w-10 text-right">${r.share_pct}%</span>
         </div>
       </td>
-    </tr>
-  `).join('') || '<tr><td colspan="11" class="py-6 text-center text-slate-500">No flow paths found</td></tr>';
+    </tr>`;
+  }).join('') || '<tr><td colspan="11" class="py-6 text-center text-slate-500">No flow paths found</td></tr>';
 }
 
 function getInterconnectBadge(type) {
@@ -1558,29 +1566,33 @@ async function executePatternQuery() {
       }).join('') || '<tr><td colspan="3" class="py-3 text-center text-slate-500">No matching interfaces in filter</td></tr>';
     }
 
-    // Update Prefix-to-Prefix Matrix (clickable)
+    // Update Prefix-to-Prefix Matrix (src filters src-prefix, dst opens historical BW modal)
     const p2pTbody = document.getElementById('table-pattern-prefix-matrix');
     if (p2pTbody) {
-      p2pTbody.innerHTML = (data.top_prefix_to_prefix || []).map(p => `
-        <tr onclick="drilldownByFilter('pat-dst-prefix', '${p.dst_prefix}')" class="hover:bg-slate-800/60 cursor-pointer transition" title="Click to filter by ${p.dst_prefix}">
-          <td class="py-2 text-cyan-400">${p.src_prefix}</td>
-          <td class="py-2 text-blue-400 font-bold">${p.dst_prefix}</td>
+      p2pTbody.innerHTML = (data.top_prefix_to_prefix || []).map(p => {
+        const safeSrc = String(p.src_prefix || '').replace(/'/g, "\\'");
+        const safeDst = String(p.dst_prefix || '').replace(/'/g, "\\'");
+        return `
+        <tr class="hover:bg-slate-800/60 transition">
+          <td onclick="drilldownByFilter('pat-src-prefix', '${safeSrc}')" class="py-2 text-cyan-400 hover:underline cursor-pointer" title="Click to filter by source prefix ${p.src_prefix}">${p.src_prefix}</td>
+          <td onclick="openSubnetHistoryModal('${safeDst}')" class="py-2 text-purple-400 hover:text-purple-300 font-bold hover:underline cursor-pointer" title="Click to view historical BW for ${p.dst_prefix}"><i class="fa-solid fa-chart-area text-[10px] mr-1"></i>${p.dst_prefix}</td>
           <td class="py-2 text-right text-emerald-400 font-bold">${Number(p.mbps || 0).toLocaleString()} Mbps</td>
-        </tr>
-      `).join('') || '<tr><td colspan="3" class="py-3 text-center text-slate-500">No matching prefix-to-prefix flows</td></tr>';
+        </tr>`;
+      }).join('') || '<tr><td colspan="3" class="py-3 text-center text-slate-500">No matching prefix-to-prefix flows</td></tr>';
     }
 
-    // Update Prefix -> Interface -> Device Matrix (clickable)
+    // Update Prefix -> Interface -> Device Matrix (dst opens historical BW modal, interface drills down)
     const p2ifTbody = document.getElementById('table-pattern-prefix-iface');
     if (p2ifTbody) {
       p2ifTbody.innerHTML = (data.top_prefix_to_interface || []).map(pif => {
+        const safeDst = String(pif.dst_prefix || '').replace(/'/g, "\\'");
         const safeDev = String(pif.device_name || '').replace(/'/g, "\\'");
         const safeIf = String(pif.in_if_name || '').replace(/'/g, "\\'");
         return `
-        <tr onclick="drilldownPrefixIface('${pif.dst_prefix}', '${safeDev}', '${safeIf}')" class="hover:bg-slate-800/60 cursor-pointer transition" title="Click to drill down to ${pif.dst_prefix} on ${pif.in_if_name}">
-          <td class="py-2 text-blue-400 font-bold">${pif.dst_prefix}</td>
-          <td class="py-2 text-cyan-400">${pif.in_if_name} <span class="text-slate-400 text-[10px]">${pif.if_alias ? '(' + pif.if_alias + ')' : ''}</span></td>
-          <td class="py-2 text-slate-200">${pif.device_name}</td>
+        <tr class="hover:bg-slate-800/60 transition">
+          <td onclick="openSubnetHistoryModal('${safeDst}')" class="py-2 text-purple-400 hover:text-purple-300 font-bold hover:underline cursor-pointer" title="Click to view historical BW for ${pif.dst_prefix}"><i class="fa-solid fa-chart-area text-[10px] mr-1"></i>${pif.dst_prefix}</td>
+          <td onclick="drilldownDeviceInterface('${safeDev}', '${safeIf}')" class="py-2 text-cyan-400 hover:underline cursor-pointer" title="Click to drill down to ${pif.device_name} / ${pif.in_if_name}">${pif.in_if_name} <span class="text-slate-400 text-[10px]">${pif.if_alias ? '(' + pif.if_alias + ')' : ''}</span></td>
+          <td onclick="drilldownDeviceInterface('${safeDev}', '')" class="py-2 text-slate-200 hover:underline cursor-pointer">${pif.device_name}</td>
           <td class="py-2 text-right text-emerald-400 font-bold">${Number(pif.mbps || 0).toLocaleString()} Mbps</td>
         </tr>`;
       }).join('') || '<tr><td colspan="4" class="py-3 text-center text-slate-500">No matching prefix-to-interface flows</td></tr>';
@@ -1686,6 +1698,13 @@ function applySankeyStageFilter(depth, rawDisplay) {
 
 window.handleSankeyDrilldown = function(payload) {
   if (!payload) return;
+  if (payload.type === 'node' && payload.depth === 3) {
+    const val = String(payload.display || '').trim();
+    if (val && !val.startsWith('Other ')) {
+      openSubnetHistoryModal(val);
+    }
+    return;
+  }
   let applied = false;
   if (payload.type === 'node') {
     applied = applySankeyStageFilter(payload.depth, payload.display);
@@ -3183,6 +3202,157 @@ async function fetchAndRenderInterfaceHistory(url) {
   } catch (e) {
     console.error('Interface history load error:', e);
     showToast('Failed to load interface history', 'error');
+  }
+}
+
+// ================= DESTINATION SUBNET HISTORICAL BW UTILIZATION MODAL =================
+
+function openSubnetHistoryModal(subnet) {
+  const cleanSubnet = String(subnet || '').trim();
+  if (!cleanSubnet || cleanSubnet.startsWith('Other ')) return;
+  const deviceName = document.getElementById('pat-device-name')?.value.trim() || '';
+  const inIfName = document.getElementById('pat-in-if')?.value.trim() || '';
+  const curMin = document.getElementById('pat-time')?.value || '60';
+  const startDt = document.getElementById('pat-start-datetime')?.value || '';
+  const endDt = document.getElementById('pat-end-datetime')?.value || '';
+
+  activeSubnetHistoryCtx = { subnet: cleanSubnet, deviceName, inIfName };
+  document.getElementById('subnet-hist-title').innerText = `Destination Subnet BW History — ${cleanSubnet}`;
+  const scopeParts = [];
+  if (deviceName) scopeParts.push(`Device: ${deviceName}`);
+  if (inIfName) scopeParts.push(`Interface: ${inIfName}`);
+  document.getElementById('subnet-hist-subtitle').innerText = scopeParts.length
+    ? `Filtered Scope (${scopeParts.join(' | ')})`
+    : 'All Active Routers & NetFlow/NetStream Interfaces';
+  document.getElementById('modal-subnet-history').classList.remove('hidden');
+
+  if (curMin === 'CUSTOM' && startDt && endDt) {
+    document.getElementById('subnet-hist-start').value = startDt;
+    document.getElementById('subnet-hist-end').value = endDt;
+    loadSubnetHistoryCustom();
+  } else {
+    const mins = parseInt(curMin, 10) || 60;
+    loadSubnetHistoryRange(mins);
+  }
+}
+window.openSubnetHistoryModal = openSubnetHistoryModal;
+
+function closeSubnetHistoryModal() {
+  document.getElementById('modal-subnet-history').classList.add('hidden');
+}
+
+function filterPatternByActiveSubnet() {
+  if (!activeSubnetHistoryCtx) return;
+  const pfxEl = document.getElementById('pat-dst-prefix');
+  if (pfxEl) pfxEl.value = activeSubnetHistoryCtx.subnet;
+  closeSubnetHistoryModal();
+  executePatternQuery();
+}
+
+async function loadSubnetHistoryRange(minutes) {
+  if (!activeSubnetHistoryCtx) return;
+  const { subnet, deviceName, inIfName } = activeSubnetHistoryCtx;
+  const params = new URLSearchParams({ subnet, minutes: String(minutes) });
+  if (deviceName) params.set('device_name', deviceName);
+  if (inIfName) params.set('in_if_name', inIfName);
+  await fetchAndRenderSubnetHistory(`/api/v1/subnets/history?${params.toString()}`);
+}
+
+async function loadSubnetHistoryCustom() {
+  if (!activeSubnetHistoryCtx) return;
+  const startDt = document.getElementById('subnet-hist-start').value;
+  const endDt = document.getElementById('subnet-hist-end').value;
+  if (!startDt || !endDt) {
+    showToast('Select both start and end date/time', 'warning');
+    return;
+  }
+  const { subnet, deviceName, inIfName } = activeSubnetHistoryCtx;
+  const params = new URLSearchParams({ subnet, start_time: startDt, end_time: endDt });
+  if (deviceName) params.set('device_name', deviceName);
+  if (inIfName) params.set('in_if_name', inIfName);
+  await fetchAndRenderSubnetHistory(`/api/v1/subnets/history?${params.toString()}`);
+}
+
+async function fetchAndRenderSubnetHistory(url) {
+  try {
+    const res = await fetchWithTimeout(url, {}, 30000);
+    const data = await res.json();
+    const sm = data.summary || {};
+    document.getElementById('subnet-hist-current').innerText = `${Number(sm.current_mbps || 0).toLocaleString()} Mbps`;
+    document.getElementById('subnet-hist-peak').innerText = `${Number(sm.peak_mbps || 0).toLocaleString()} Mbps`;
+    document.getElementById('subnet-hist-avg').innerText = `${Number(sm.avg_mbps || 0).toLocaleString()} Mbps`;
+    document.getElementById('subnet-hist-p95').innerText = `${Number(sm.p95_mbps || 0).toLocaleString()} Mbps`;
+    document.getElementById('subnet-hist-vol').innerText = `${Number(sm.total_gb || 0).toLocaleString()} GB`;
+
+    const srcBody = document.getElementById('subnet-hist-sources-body');
+    if (srcBody) {
+      srcBody.innerHTML = (data.top_sources || []).map(s => `
+        <tr class="hover:bg-slate-800/40">
+          <td class="py-1.5 text-cyan-400">${s.src_name} <span class="text-slate-500 text-[10px]">(AS${s.src_as})</span></td>
+          <td class="py-1.5 text-right text-emerald-400 font-bold">${Number(s.mbps || 0).toLocaleString()}</td>
+          <td class="py-1.5 text-right text-slate-300">${s.share_pct}%</td>
+        </tr>
+      `).join('') || '<tr><td colspan="3" class="py-3 text-center text-slate-500">No source ASN data</td></tr>';
+    }
+
+    const ifBody = document.getElementById('subnet-hist-ifaces-body');
+    if (ifBody) {
+      ifBody.innerHTML = (data.top_interfaces || []).map(i => `
+        <tr class="hover:bg-slate-800/40">
+          <td class="py-1.5 text-slate-200">${i.device_name}</td>
+          <td class="py-1.5 text-cyan-400 font-bold">${i.if_name}${i.if_alias ? ` <span class="text-slate-400 text-[10px]">(${i.if_alias})</span>` : ''}</td>
+          <td class="py-1.5 text-right text-emerald-400 font-bold">${Number(i.mbps || 0).toLocaleString()}</td>
+          <td class="py-1.5 text-right text-slate-300">${i.share_pct}%</td>
+        </tr>
+      `).join('') || '<tr><td colspan="4" class="py-3 text-center text-slate-500">No interface data</td></tr>';
+    }
+
+    const el = document.getElementById('chart-subnet-history');
+    if (!el) return;
+    if (!chartSubnetHistory) chartSubnetHistory = echarts.init(el);
+
+    const ts = data.timeseries || [];
+    if (!ts.length) {
+      chartSubnetHistory.setOption({
+        backgroundColor: 'transparent',
+        graphic: [{
+          type: 'text', left: 'center', top: 'middle',
+          style: { text: 'No historical telemetry recorded for this subnet in selected date range', fill: '#64748b', fontSize: 13 }
+        }],
+        xAxis: { show: false }, yAxis: { show: false }, series: []
+      }, true);
+      chartSubnetHistory.resize();
+      return;
+    }
+
+    chartSubnetHistory.setOption({
+      backgroundColor: 'transparent',
+      tooltip: { trigger: 'axis', backgroundColor: '#0f172a', borderColor: '#334155', textStyle: { color: '#f8fafc', fontSize: 12 } },
+      legend: { data: ['Throughput (Mbps)', 'Packet Rate (PPS)'], textStyle: { color: '#94a3b8' }, top: 6 },
+      grid: { left: 60, right: 60, top: 40, bottom: 30 },
+      xAxis: { type: 'category', data: ts.map(p => formatLocalTimeLabel(p.time_point, true)), axisLabel: { color: '#94a3b8', fontSize: 10 }, axisLine: { lineStyle: { color: '#334155' } } },
+      yAxis: [
+        { type: 'value', name: 'Mbps', nameTextStyle: { color: '#94a3b8' }, axisLabel: { color: '#94a3b8', fontSize: 10 }, splitLine: { lineStyle: { color: '#1e293b' } } },
+        { type: 'value', name: 'PPS', nameTextStyle: { color: '#94a3b8' }, axisLabel: { color: '#94a3b8', fontSize: 10 }, splitLine: { show: false } }
+      ],
+      series: [
+        {
+          name: 'Throughput (Mbps)', type: 'line', smooth: true, showSymbol: false, yAxisIndex: 0,
+          data: ts.map(p => p.mbps),
+          lineStyle: { color: '#a855f7', width: 2.5 },
+          areaStyle: { color: 'rgba(168, 85, 247, 0.22)' }
+        },
+        {
+          name: 'Packet Rate (PPS)', type: 'line', smooth: true, showSymbol: false, yAxisIndex: 1,
+          data: ts.map(p => p.pps),
+          lineStyle: { color: '#06b6d4', width: 1.5, type: 'dashed' }
+        }
+      ]
+    }, true);
+    chartSubnetHistory.resize();
+  } catch (e) {
+    console.error('Subnet history load error:', e);
+    showToast('Failed to load subnet historical utilization', 'error');
   }
 }
 

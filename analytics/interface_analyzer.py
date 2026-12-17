@@ -4,7 +4,7 @@ Interface-Level Utilization & Site-to-Site WAN Analytics for AegisFlow
 
 from typing import List, Dict, Any
 from storage.engine import BaseStorageEngine
-from enrichment.snmp_cache import snmp_cache
+from enrichment.snmp_cache import snmp_cache, clean_stored_if_name
 from analytics.time_utils import utc_cutoff_sql
 
 class InterfaceAnalyzer:
@@ -34,54 +34,110 @@ class InterfaceAnalyzer:
         where_parts = [f"timestamp >= {utc_cutoff_sql(minutes=minutes)}"]
         if device_name:
             safe_dev = device_name.replace("'", "''").lower()
-            where_parts.append(f"LOWER(device_name) LIKE '%{safe_dev}%'")
+            matched_ids = [
+                f"'{did.replace(chr(39), chr(39)*2)}'"
+                for did, dmeta in snmp_cache.devices.items()
+                if safe_dev in str(dmeta.get("hostname", "")).lower()
+                or safe_dev in str(dmeta.get("ip", "")).lower()
+                or safe_dev == str(did).lower()
+            ]
+            if matched_ids:
+                where_parts.append(f"(device_id IN ({', '.join(matched_ids[:50])}) OR LOWER(device_name) LIKE '%{safe_dev}%')")
+            else:
+                where_parts.append(f"LOWER(device_name) LIKE '%{safe_dev}%'")
         where_sql = " AND ".join(where_parts)
 
         sql_in = f"""
         SELECT 
             device_id,
-            device_name,
-            site,
-            vendor,
+            MAX(device_name) AS device_name,
+            MAX(site) AS site,
+            MAX(vendor) AS vendor,
             in_ifindex AS if_index,
-            in_if_name AS if_name,
+            MAX(in_if_name) AS if_name,
             SUM(bytes) AS total_bytes,
             GREATEST(60.0, EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp)))) AS span_sec
         FROM {src_table}
         WHERE {where_sql} AND in_ifindex > 0
-        GROUP BY device_id, device_name, site, vendor, in_ifindex, in_if_name
+        GROUP BY device_id, in_ifindex
         ORDER BY total_bytes DESC
-        LIMIT {max(limit * 3, 250)};
+        LIMIT {max(limit * 4, 400)};
         """
         sql_out = f"""
         SELECT 
             device_id,
+            MAX(device_name) AS device_name,
+            MAX(site) AS site,
+            MAX(vendor) AS vendor,
             out_ifindex AS if_index,
+            MAX(out_if_name) AS if_name,
             SUM(bytes) AS total_bytes,
             GREATEST(60.0, EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp)))) AS span_sec
         FROM {src_table}
         WHERE {where_sql} AND out_ifindex > 0
-        GROUP BY device_id, out_ifindex;
+        GROUP BY device_id, out_ifindex
+        ORDER BY total_bytes DESC
+        LIMIT {max(limit * 4, 400)};
         """
         rows = self.storage.query(sql_in)
         out_rows = self.storage.query(sql_out)
-        out_map = {}
+
+        combined: Dict[tuple, Dict[str, Any]] = {}
+        for r in rows:
+            k = (r["device_id"], int(r["if_index"] or 0))
+            span = max(60.0, float(r.get("span_sec") or 60.0))
+            in_b = float(r.get("total_bytes") or 0)
+            combined[k] = {
+                "device_id": r["device_id"],
+                "if_index": k[1],
+                "device_name": r.get("device_name", ""),
+                "site": r.get("site", "Default Site"),
+                "vendor": r.get("vendor", "Generic"),
+                "stored_if_name": r.get("if_name", ""),
+                "flow_in_mbps": round((in_b * 8.0) / (span * 1_000_000.0), 2),
+                "flow_out_mbps": 0.0,
+                "total_flow_bytes": in_b,
+            }
         for o in out_rows:
+            k = (o["device_id"], int(o["if_index"] or 0))
             span = max(60.0, float(o.get("span_sec") or 60.0))
-            out_map[(o["device_id"], o["if_index"])] = (float(o.get("total_bytes") or 0) * 8.0) / (span * 1_000_000.0)
+            out_b = float(o.get("total_bytes") or 0)
+            out_mbps = round((out_b * 8.0) / (span * 1_000_000.0), 2)
+            if k in combined:
+                combined[k]["flow_out_mbps"] = out_mbps
+                combined[k]["total_flow_bytes"] += out_b
+                if not combined[k]["stored_if_name"]:
+                    combined[k]["stored_if_name"] = o.get("if_name", "")
+            else:
+                combined[k] = {
+                    "device_id": o["device_id"],
+                    "if_index": k[1],
+                    "device_name": o.get("device_name", ""),
+                    "site": o.get("site", "Default Site"),
+                    "vendor": o.get("vendor", "Generic"),
+                    "stored_if_name": o.get("if_name", ""),
+                    "flow_in_mbps": 0.0,
+                    "flow_out_mbps": out_mbps,
+                    "total_flow_bytes": out_b,
+                }
 
         results = []
         seen_keys = set()
 
-        for r in rows:
+        for _, r in sorted(combined.items(), key=lambda kv: kv[1]["total_flow_bytes"], reverse=True):
             dev_id = r["device_id"]
             if_idx = int(r["if_index"] or 0)
             dev = snmp_cache.devices.get(dev_id, {})
             dev_ip = dev.get("ip", "0.0.0.0")
             if_meta = snmp_cache.get_interface(dev_ip, if_idx)
             resolved_dev_name = dev.get("hostname") or r["device_name"]
-            if_alias = if_meta.get("alias", "")
-            if_name = if_meta.get("name", r["if_name"])
+            if if_meta.get("type") == "SNMP-Polled":
+                if_name = if_meta.get("name") or f"ifIndex-{if_idx}"
+                raw_alias = str(if_meta.get("alias") or "").strip()
+                if_alias = "" if raw_alias.startswith("Interface ") else raw_alias
+            else:
+                if_name = clean_stored_if_name(r.get("stored_if_name", ""), if_idx)
+                if_alias = ""
 
             if device_name and device_name.lower() not in resolved_dev_name.lower() and device_name.lower() not in dev_ip.lower():
                 continue
@@ -91,9 +147,8 @@ class InterfaceAnalyzer:
                     continue
 
             speed_bps = int(if_meta.get("speed_bps") or 100_000_000_000)
-            span_sec = max(60.0, float(r.get("span_sec") or 60.0))
-            flow_in_mbps = round((float(r.get("total_bytes") or 0) * 8.0) / (span_sec * 1_000_000.0), 2)
-            flow_out_mbps = round(out_map.get((dev_id, if_idx), 0.0), 2)
+            flow_in_mbps = r["flow_in_mbps"]
+            flow_out_mbps = r["flow_out_mbps"]
 
             snmp_in_mbps = float(if_meta.get("snmp_in_mbps") or 0.0)
             snmp_out_mbps = float(if_meta.get("snmp_out_mbps") or 0.0)

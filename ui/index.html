@@ -764,8 +764,8 @@
                       <th class="py-2.5 px-3">#</th>
                       <th class="py-2.5 px-3">Source Provider / ASN</th>
                       <th class="py-2.5 px-3">Interconnect</th>
-                      <th class="py-2.5 px-3">Ingress PoP</th>
-                      <th class="py-2.5 px-3">Egress PoP</th>
+                      <th class="py-2.5 px-3">Interface (Port &amp; Description)</th>
+                      <th class="py-2.5 px-3">Router / Device</th>
                       <th class="py-2.5 px-3">Destination Subnet</th>
                       <th class="py-2.5 px-3">Application</th>
                       <th class="py-2.5 px-3 text-right">Throughput</th>
@@ -2383,6 +2383,107 @@ interface 100GE1/0/1
 
       <!-- Chart -->
       <div id="chart-interface-history" class="w-full h-72 bg-slate-950/60 rounded-xl border border-slate-800"></div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL: DESTINATION SUBNET HISTORICAL BANDWIDTH UTILIZATION ================= -->
+  <div id="modal-subnet-history" class="fixed inset-0 z-50 hidden bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass-card border border-purple-500/40 rounded-2xl max-w-4xl w-full p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div>
+          <div class="flex items-center space-x-2 text-purple-400 font-bold text-sm">
+            <i class="fa-solid fa-network-wired"></i>
+            <span id="subnet-hist-title">Destination Subnet Bandwidth History</span>
+          </div>
+          <p id="subnet-hist-subtitle" class="text-xs text-slate-400 mt-0.5 font-mono">--</p>
+        </div>
+        <div class="flex items-center space-x-2">
+          <button onclick="filterPatternByActiveSubnet()" class="px-3 py-1.5 rounded-lg bg-cyan-600/80 hover:bg-cyan-500 text-white text-xs font-bold flex items-center space-x-1.5 transition">
+            <i class="fa-solid fa-filter"></i>
+            <span>Filter Sankey by Subnet</span>
+          </button>
+          <button onclick="closeSubnetHistoryModal()" class="text-slate-400 hover:text-white text-lg px-1"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+      </div>
+
+      <!-- Date Range Selector -->
+      <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-900/70 p-3 rounded-xl border border-slate-800 text-xs">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button onclick="loadSubnetHistoryRange(60)" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-purple-600/30 text-slate-200 border border-slate-700 font-semibold">1H</button>
+          <button onclick="loadSubnetHistoryRange(360)" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-purple-600/30 text-slate-200 border border-slate-700 font-semibold">6H</button>
+          <button onclick="loadSubnetHistoryRange(1440)" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-purple-600/30 text-slate-200 border border-slate-700 font-semibold">24H</button>
+          <button onclick="loadSubnetHistoryRange(10080)" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-purple-600/30 text-slate-200 border border-slate-700 font-semibold">7D</button>
+          <button onclick="loadSubnetHistoryRange(43200)" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-purple-600/30 text-slate-200 border border-slate-700 font-semibold">30D</button>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <input type="datetime-local" id="subnet-hist-start" class="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 text-xs">
+          <span class="text-slate-500">to</span>
+          <input type="datetime-local" id="subnet-hist-end" class="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 text-xs">
+          <button onclick="loadSubnetHistoryCustom()" class="px-3 py-1 rounded bg-purple-600 hover:bg-purple-500 text-white font-bold">Apply Date</button>
+        </div>
+      </div>
+
+      <!-- Summary KPIs -->
+      <div class="grid grid-cols-2 md:grid-cols-5 gap-3 text-xs">
+        <div class="bg-slate-900/80 p-3 rounded-xl border border-slate-800">
+          <div class="text-slate-400">Current Rate</div>
+          <div id="subnet-hist-current" class="text-lg font-bold text-cyan-400 mt-0.5">-- Mbps</div>
+        </div>
+        <div class="bg-slate-900/80 p-3 rounded-xl border border-slate-800">
+          <div class="text-slate-400">Peak Rate</div>
+          <div id="subnet-hist-peak" class="text-lg font-bold text-purple-400 mt-0.5">-- Mbps</div>
+        </div>
+        <div class="bg-slate-900/80 p-3 rounded-xl border border-slate-800">
+          <div class="text-slate-400">Average Rate</div>
+          <div id="subnet-hist-avg" class="text-lg font-bold text-emerald-400 mt-0.5">-- Mbps</div>
+        </div>
+        <div class="bg-slate-900/80 p-3 rounded-xl border border-slate-800">
+          <div class="text-slate-400">95th Percentile</div>
+          <div id="subnet-hist-p95" class="text-lg font-bold text-amber-400 mt-0.5">-- Mbps</div>
+        </div>
+        <div class="bg-slate-900/80 p-3 rounded-xl border border-slate-800">
+          <div class="text-slate-400">Total Volume</div>
+          <div id="subnet-hist-vol" class="text-lg font-bold text-slate-200 mt-0.5">-- GB</div>
+        </div>
+      </div>
+
+      <!-- Chart -->
+      <div id="chart-subnet-history" class="w-full h-72 bg-slate-950/60 rounded-xl border border-slate-800"></div>
+
+      <!-- Top Source ASNs & Top Router Interfaces -->
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+        <div class="bg-slate-900/60 rounded-xl border border-slate-800 p-3">
+          <h4 class="text-slate-200 font-bold mb-2">Top Source ASNs Serving Subnet</h4>
+          <div class="overflow-x-auto max-h-48 overflow-y-auto">
+            <table class="w-full text-left text-xs">
+              <thead class="sticky top-0 bg-slate-900">
+                <tr class="text-slate-400 border-b border-slate-800">
+                  <th class="pb-1.5">Source ASN</th>
+                  <th class="pb-1.5 text-right">Rate (Mbps)</th>
+                  <th class="pb-1.5 text-right">Share %</th>
+                </tr>
+              </thead>
+              <tbody id="subnet-hist-sources-body" class="divide-y divide-slate-800/60 font-mono"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="bg-slate-900/60 rounded-xl border border-slate-800 p-3">
+          <h4 class="text-slate-200 font-bold mb-2">Top Router Interfaces Carrying Subnet</h4>
+          <div class="overflow-x-auto max-h-48 overflow-y-auto">
+            <table class="w-full text-left text-xs">
+              <thead class="sticky top-0 bg-slate-900">
+                <tr class="text-slate-400 border-b border-slate-800">
+                  <th class="pb-1.5">Device</th>
+                  <th class="pb-1.5">Interface (Description)</th>
+                  <th class="pb-1.5 text-right">Rate (Mbps)</th>
+                  <th class="pb-1.5 text-right">Share %</th>
+                </tr>
+              </thead>
+              <tbody id="subnet-hist-ifaces-body" class="divide-y divide-slate-800/60 font-mono"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 

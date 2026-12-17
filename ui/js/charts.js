@@ -588,6 +588,12 @@ function renderRankedBarChart(barsData, barCategory = 'providers') {
     }]
   };
   chartRankedBar.setOption(option, true);
+  chartRankedBar.off('click');
+  chartRankedBar.on('click', function(params) {
+    if (barCategory === 'prefixes' && params && params.name && !String(params.name).startsWith('Other ') && typeof window.openSubnetHistoryModal === 'function') {
+      window.openSubnetHistoryModal(params.name);
+    }
+  });
   chartRankedBar.resize();
 }
 
