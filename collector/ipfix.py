@@ -30,6 +30,10 @@ IPFIX_FLOW_END_MILLISECONDS = 153
 IPFIX_SAMPLING_INTERVAL = 34
 IPFIX_FLOW_SAMPLER_RANDOM_INTERVAL = 50
 IPFIX_SAMPLING_PACKET_INTERVAL = 305
+IPFIX_POST_OCTET_DELTA_COUNT = 23
+IPFIX_POST_PACKET_DELTA_COUNT = 24
+IPFIX_OCTET_TOTAL_COUNT = 85
+IPFIX_PACKET_TOTAL_COUNT = 86
 
 class IPFIXTemplateStore:
     def __init__(self):
@@ -216,10 +220,20 @@ def parse_ipfix(data: bytes, exporter_ip: str) -> Tuple[Dict[str, Any], List[Dic
                                 val = int.from_bytes(chunk, "big")
                                 rec["raw_bytes"] = val
                                 rec["bytes"] = val
+                            elif ie_id in (IPFIX_POST_OCTET_DELTA_COUNT, IPFIX_OCTET_TOTAL_COUNT):
+                                val = int.from_bytes(chunk, "big")
+                                if rec["raw_bytes"] == 0 and val > 0:
+                                    rec["raw_bytes"] = val
+                                    rec["bytes"] = val
                             elif ie_id == IPFIX_PACKET_DELTA_COUNT:
                                 val = int.from_bytes(chunk, "big")
                                 rec["raw_packets"] = val
                                 rec["packets"] = val
+                            elif ie_id in (IPFIX_POST_PACKET_DELTA_COUNT, IPFIX_PACKET_TOTAL_COUNT):
+                                val = int.from_bytes(chunk, "big")
+                                if rec["raw_packets"] == 0 and val > 0:
+                                    rec["raw_packets"] = val
+                                    rec["packets"] = val
                             elif ie_id == IPFIX_BGP_SOURCE_AS_NUMBER:
                                 rec["src_as"] = int.from_bytes(chunk, "big")
                             elif ie_id == IPFIX_BGP_DESTINATION_AS_NUMBER:

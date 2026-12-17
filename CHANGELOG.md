@@ -3,6 +3,19 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.10.2] - 2026-12-17
+
+### Fixed & Improved
+- **Full-View Sankey & Clickable `< 100 Mbps` Combined Prefixes (`analytics/pattern_engine.py`, `ui/js/charts.js`, `ui/index.html`, `ui/js/app.js`, `ui/sw.js`)**:
+  - Added configurable `min_prefix_mbps` threshold (`#pat-min-mbps`, default **`100 Mbps`**) in `_build_dynamic_multiview()`: prefixes and Source ASNs at or above the threshold render individually at the top of Sankey, while all entities below the threshold combine cleanly into a clickable amber **`⊕ Combined < 100 Mbps (N Prefixes)`** (or **`Sources`**) node and header badge (`#btn-combined-prefixes-pill`).
+  - Added **`#modal-combined-entities`** (searchable, sortable CSV-exportable table of every combined `< 100 Mbps` prefix/source with router hostname, top interface `ifAlias`, Mbps, GB, share %, one-click Historical BW modal, and Sankey Filter drilldown).
+  - Removed the `max-h-[80vh]` scroll wrapper around `#chart-pattern-sankey`, tuned responsive compact Sankey height (`560px–860px` for typical combined views while guaranteeing `ky > 0`), widened right margin (`210px`), and added live Mbps totals directly on Stage 1 router labels.
+  - Version-busted script URLs (`?v=2.10.2`), added `Cache-Control: no-cache, no-store, must-revalidate` to `serve_index()` in `api/main.py`, and bumped PWA service worker cache to `aegisflow-pwa-v2.10.2`.
+- **Multi-Device ("All Active Devices") Calibration & Visibility (`analytics/pattern_engine.py`, `collector/netflow_v9.py`, `collector/ipfix.py`, `api/main.py`, `ui/js/app.js`)**:
+  - Added per-device active flow timespan (`dev_span`), `ifIndex = 0` global-flow router retention (`{dev_entity} (Global Flow)`), directional SNMP hardware rate lookup (`snmp_in_mbps` / `snmp_out_mbps`), and per-device aggregate flow-to-SNMP ratio calibration (`dev_snmp_ratio`) so secondary routers (including unscaled `1:1000` / `1:10,000` NetStream exporters) render alongside primary core routers at true hardware Mbps.
+  - Added fallback decoding for `FIELD_OUT_BYTES (23)` / `FIELD_OUT_PKTS (24)` in NetFlow v9 and `postOctetDeltaCount (23)` / `postPacketDeltaCount (24)` / `octetTotalCount (85)` / `packetTotalCount (86)` in IPFIX when inbound counters are `0`.
+  - Updated `/api/v1/pattern/options` to return flow-active routers sorted by traffic (plus SNMP-enabled routers) rather than the first 100 static entries from `config/devices.json`, and added `onPatternDeviceChange()` so selecting **All Active Devices** clears stale single-device/interface drilldown fields.
+
 ## [2.10.1] - 2026-12-17
 
 ### Fixed & Improved

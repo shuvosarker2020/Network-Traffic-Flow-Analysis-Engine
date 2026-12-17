@@ -793,23 +793,69 @@ _pattern_options_cache: dict = {"ts": 0.0, "data": None}
 
 @app.get("/api/v1/pattern/options")
 def get_pattern_filter_options():
-    """Provides fast cached autocomplete dropdown lists for ASN, devices, interfaces, countries, and apps."""
+    """Provides fast cached autocomplete dropdown lists for active devices, interfaces, ASNs, countries, and apps."""
     now = time.time()
-    if _pattern_options_cache["data"] is not None and (now - _pattern_options_cache["ts"]) < 30.0:
+    if _pattern_options_cache["data"] is not None and (now - _pattern_options_cache["ts"]) < 10.0:
         return _pattern_options_cache["data"]
 
-    devs_res = [
-        {
-            "device_id": d.get("device_id"),
-            "device_name": d.get("hostname") or d.get("ip"),
+    from analytics.time_utils import utc_cutoff_sql
+
+    active_bytes: Dict[str, tuple] = {}
+    try:
+        active_dev_rows = storage.query(
+            f"SELECT device_id, MAX(device_name) AS device_name, SUM(bytes) AS b "
+            f"FROM flows_1m_agg WHERE timestamp >= {utc_cutoff_sql(minutes=1440)} GROUP BY device_id "
+            f"UNION ALL "
+            f"SELECT device_id, MAX(device_name) AS device_name, SUM(bytes) AS b "
+            f"FROM raw_flows WHERE timestamp >= {utc_cutoff_sql(minutes=120)} GROUP BY device_id"
+        )
+        for row in active_dev_rows:
+            did = str(row.get("device_id") or "").strip()
+            if not did:
+                continue
+            prev_b, prev_name = active_bytes.get(did, (0, ""))
+            active_bytes[did] = (
+                prev_b + int(row.get("b") or 0),
+                str(row.get("device_name") or prev_name or did),
+            )
+    except Exception:
+        pass
+
+    devs_res = []
+    seen_devs = set()
+    for did, (_, db_name) in sorted(active_bytes.items(), key=lambda kv: kv[1][0], reverse=True):
+        d = snmp_cache.devices.get(did, {})
+        devs_res.append({
+            "device_id": did,
+            "device_name": d.get("hostname") or db_name or d.get("ip") or did,
             "vendor": d.get("vendor", "Generic"),
-            "site": d.get("site", "Default"),
-        }
-        for d in list(snmp_cache.devices.values())[:100]
-    ]
+            "site": d.get("site", "Core Backbone"),
+        })
+        seen_devs.add(did)
+
+    if devs_res:
+        for did, d in snmp_cache.devices.items():
+            if did not in seen_devs and d.get("snmp_enabled"):
+                devs_res.append({
+                    "device_id": did,
+                    "device_name": d.get("hostname") or d.get("ip") or did,
+                    "vendor": d.get("vendor", "Generic"),
+                    "site": d.get("site", "Core Backbone"),
+                })
+                seen_devs.add(did)
+    else:
+        devs_res = [
+            {
+                "device_id": d.get("device_id"),
+                "device_name": d.get("hostname") or d.get("ip"),
+                "vendor": d.get("vendor", "Generic"),
+                "site": d.get("site", "Default"),
+            }
+            for d in list(snmp_cache.devices.values())[:100]
+        ]
+
     ifaces = sorted(list({m.get("name") for m in snmp_cache.interfaces.values() if m.get("name")}))[:60]
 
-    from analytics.time_utils import utc_cutoff_sql
     cutoff = utc_cutoff_sql(minutes=60)
     asns_res = storage.query(f"SELECT DISTINCT dst_as, dst_as_name FROM raw_flows WHERE timestamp >= {cutoff} AND dst_as != 0 LIMIT 30;")
     countries_res = storage.query(f"SELECT DISTINCT dst_country FROM raw_flows WHERE timestamp >= {cutoff} AND dst_country NOT IN ('UN', 'UNKNOWN') LIMIT 30;")
@@ -1081,5 +1127,5 @@ if os.path.exists(ui_dir):
 def serve_index():
     index_file = os.path.join(ui_dir, "index.html")
     if os.path.exists(index_file):
-        return FileResponse(index_file)
+        return FileResponse(index_file, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
     return JSONResponse({"status": "AegisFlow Engine Running", "docs": "/docs"})

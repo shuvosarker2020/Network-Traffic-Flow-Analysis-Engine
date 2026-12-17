@@ -433,10 +433,18 @@ function renderSankeyChart(nodes, links, viewName) {
     colCounts[d] = (colCounts[d] || 0) + 1;
   });
   const maxCol = Math.max(...colCounts, 1);
-  const dynGap = maxCol > 120 ? 5 : (maxCol > 60 ? 6 : (maxCol > 30 ? 9 : 14));
-  const dynFont = maxCol > 180 ? 10 : 11;
-  const usableBarPx = Math.max(460, maxCol * 13);
-  const dynHeight = Math.max(600, usableBarPx + Math.max(0, maxCol - 1) * dynGap + 95);
+  const dynGap = maxCol > 45 ? 5 : (maxCol > 28 ? 7 : (maxCol > 16 ? 10 : 14));
+  const dynFont = maxCol > 55 ? 10 : 11;
+  let targetHeight;
+  if (maxCol <= 22) {
+    targetHeight = Math.max(560, Math.min(720, maxCol * 24 + 130));
+  } else if (maxCol <= 46) {
+    targetHeight = Math.max(660, Math.min(860, maxCol * 17 + 100));
+  } else {
+    targetHeight = maxCol * 13 + Math.max(0, maxCol - 1) * dynGap + 95;
+  }
+  const minSafeHeight = Math.max(0, maxCol - 1) * dynGap + maxCol * 6 + 95;
+  const dynHeight = Math.max(targetHeight, minSafeHeight);
   el.style.height = `${dynHeight}px`;
 
   const option = {
@@ -464,11 +472,15 @@ function renderSankeyChart(nodes, links, viewName) {
         } else {
           const displayName = (params.data.display || params.data.name).replace(/^\d+::/, '').replace(/ \((Entry|Exit)\)/, '');
           const stageName = params.data.stage || 'Stage';
+          const isComb = !!(params.data.is_combined_prefixes || params.data.is_combined_sources);
+          const hint = isComb
+            ? 'Click to view all combined prefixes / sources'
+            : 'Click node to filter &amp; inspect ASN / Prefix / Interface details';
           return `<div class="font-sans text-xs">
             <div class="text-slate-400 font-semibold">${stageName}</div>
             <div class="text-white font-mono text-sm font-bold">${displayName}</div>
             <div class="mt-1 text-emerald-400 font-bold">Aggregated: ${(params.value || 0).toLocaleString()} Mbps</div>
-            <div class="mt-1 text-[10px] text-cyan-300">Click node to filter &amp; inspect ASN / Prefix / Interface details</div>
+            <div class="mt-1 text-[10px] ${isComb ? 'text-amber-300 font-semibold' : 'text-cyan-300'}">${hint}</div>
           </div>`;
         }
       }
@@ -479,7 +491,7 @@ function renderSankeyChart(nodes, links, viewName) {
       top: 55,
       bottom: 25,
       left: 25,
-      right: 175,
+      right: 210,
       nodeWidth: 16,
       nodeGap: dynGap,
       nodeAlign: 'justify',
@@ -493,7 +505,11 @@ function renderSankeyChart(nodes, links, viewName) {
         fontFamily: 'monospace',
         formatter: function(params) {
           const raw = params.data.display || params.data.name;
-          return raw.replace(/^\d+::/, '').replace(/ \((Entry|Exit)\)/, '');
+          const clean = String(raw).replace(/^\d+::/, '').replace(/ \((Entry|Exit)\)/, '');
+          if (params.data.depth === 1 && Number(params.value) > 0) {
+            return `${clean} (${Number(params.value).toLocaleString(undefined, { maximumFractionDigits: 1 })} Mbps)`;
+          }
+          return clean;
         }
       },
       lineStyle: {
@@ -515,7 +531,13 @@ function renderSankeyChart(nodes, links, viewName) {
       const rawName = String(params.data.name || '');
       const depth = typeof params.data.depth === 'number' ? params.data.depth : parseInt(rawName.split('::')[0], 10);
       const display = String(params.data.display || rawName.replace(/^\d+::/, '')).trim();
-      window.handleSankeyDrilldown({ type: 'node', depth, display });
+      window.handleSankeyDrilldown({
+        type: 'node',
+        depth,
+        display,
+        isCombinedPrefixes: !!params.data.is_combined_prefixes,
+        isCombinedSources: !!params.data.is_combined_sources
+      });
     } else if (params.dataType === 'edge' && params.data) {
       const sRaw = String(params.data.source || '');
       const tRaw = String(params.data.target || '');

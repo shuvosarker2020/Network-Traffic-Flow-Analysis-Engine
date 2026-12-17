@@ -1139,9 +1139,11 @@ class TrafficPatternEngine:
         time_clause, duration_sec, interval_sec, start_iso, end_iso = self.parse_time_bounds(criteria, default_minutes=minutes)
         where_clause = self.build_where_clause(criteria, minutes=minutes)
 
-        # Determine prefix aggregation mask (/24 default, /32 host, or /16 supernet) & max real nodes
+        # Determine prefix aggregation mask (/24 default, /32 host, or /16 supernet), threshold, & max nodes
         req_mask = int(criteria.get("prefix_mask") or 24)
-        max_nodes = max(30, min(500, int(criteria.get("max_nodes") or 150)))
+        raw_min_mbps = criteria.get("min_prefix_mbps")
+        min_prefix_mbps = max(0.0, float(100.0 if raw_min_mbps in (None, "") else raw_min_mbps))
+        max_nodes = max(20, min(200, int(criteria.get("max_nodes") or (100 if min_prefix_mbps == 0 else 60))))
         dst_f = str(criteria.get("dst_prefix") or criteria.get("dst_ip") or "").strip()
         is_host_mask = (req_mask == 32 or (dst_f and ("/32" in dst_f or "/" not in dst_f)))
         has_host_filter = any(criteria.get(k) not in (None, "") for k in self.HOST_ONLY_FILTERS)
@@ -1163,22 +1165,24 @@ class TrafficPatternEngine:
         )
         is_traffic_filtered = any(bool(criteria.get(k)) for k in narrowing_keys)
 
-        # 1a. Single-scan per-(device_id, eff_ifindex) totals including inbound & outbound-only NetStream interfaces
+        # 1a. Single-scan per-(device_id, eff_ifindex) totals including inbound, outbound-only, and ifIndex=0 devices
         sql_iface_totals = f"""
         SELECT
             device_id,
-            COALESCE(NULLIF(in_ifindex, 0), out_ifindex) AS in_ifindex,
+            COALESCE(NULLIF(in_ifindex, 0), out_ifindex, 0) AS in_ifindex,
             MAX(COALESCE(NULLIF(in_if_name, ''), out_if_name)) AS in_if_name,
             MAX(COALESCE(NULLIF(site, ''), 'Core Backbone')) AS site_entity,
             MAX(COALESCE(NULLIF(device_name, ''), device_id)) AS device_entity,
             SUM(bytes) AS bytes,
+            SUM(CASE WHEN in_ifindex > 0 THEN bytes ELSE 0 END) AS in_dir_bytes,
+            SUM(CASE WHEN in_ifindex = 0 AND out_ifindex > 0 THEN bytes ELSE 0 END) AS out_only_bytes,
             SUM(packets) AS packets,
             {flow_cnt_expr} AS flow_count,
             MIN(timestamp) AS min_ts,
             MAX(timestamp) AS max_ts
         FROM {src_table}
-        WHERE {where_clause} AND (in_ifindex > 0 OR out_ifindex > 0)
-        GROUP BY device_id, COALESCE(NULLIF(in_ifindex, 0), out_ifindex)
+        WHERE {where_clause}
+        GROUP BY device_id, COALESCE(NULLIF(in_ifindex, 0), out_ifindex, 0)
         HAVING SUM(bytes) > 0
         ORDER BY bytes DESC;
         """
@@ -1200,21 +1204,33 @@ class TrafficPatternEngine:
         min_ts_all: Optional[datetime] = None
         max_ts_all: Optional[datetime] = None
         dev_totals: Dict[str, int] = {}
+        dev_min_ts: Dict[str, datetime] = {}
+        dev_max_ts: Dict[str, datetime] = {}
+        dev_has_nonzero_if = set()
+
         for ir in iface_tot_rows:
             b = int(ir.get("bytes") or 0)
             p = int(ir.get("packets") or 0)
             fc = int(ir.get("flow_count") or 0)
+            did = ir.get("device_id", "")
+            if int(ir.get("in_ifindex") or 0) > 0:
+                dev_has_nonzero_if.add(did)
             total_bytes_exact += b
             total_packets_exact += p
             total_flows_exact += fc
-            did = ir.get("device_id", "")
             dev_totals[did] = dev_totals.get(did, 0) + b
             t0 = _parse_ts(ir.get("min_ts"))
             t1 = _parse_ts(ir.get("max_ts"))
-            if t0 is not None and (min_ts_all is None or t0 < min_ts_all):
-                min_ts_all = t0
-            if t1 is not None and (max_ts_all is None or t1 > max_ts_all):
-                max_ts_all = t1
+            if t0 is not None:
+                if min_ts_all is None or t0 < min_ts_all:
+                    min_ts_all = t0
+                if did not in dev_min_ts or t0 < dev_min_ts[did]:
+                    dev_min_ts[did] = t0
+            if t1 is not None:
+                if max_ts_all is None or t1 > max_ts_all:
+                    max_ts_all = t1
+                if did not in dev_max_ts or t1 > dev_max_ts[did]:
+                    dev_max_ts[did] = t1
 
         if min_ts_all is not None and max_ts_all is not None:
             raw_span = max(0.0, (max_ts_all - min_ts_all).total_seconds())
@@ -1222,62 +1238,126 @@ class TrafficPatternEngine:
         else:
             actual_span = max(60.0, float(duration_sec))
 
+        dev_span: Dict[str, float] = {}
+        for did in dev_totals:
+            dt0 = dev_min_ts.get(did)
+            dt1 = dev_max_ts.get(did)
+            if dt0 is not None and dt1 is not None:
+                d_raw = max(0.0, (dt1 - dt0).total_seconds())
+                dev_span[did] = max(60.0, min(float(duration_sec), d_raw))
+            else:
+                dev_span[did] = actual_span
+
         total_mbps = round((total_bytes_exact * 8.0) / (actual_span * 1_000_000.0), 2)
         total_pps = int(round(total_packets_exact / actual_span))
 
         from enrichment.snmp_cache import snmp_cache, clean_stored_if_name
-        iface_target = {}
-        total_flow_mbps_all = 0.0
-        total_target_mbps_all = 0.0
+        candidates = []
         dev_added_cnt: Dict[str, int] = {}
         for ir in iface_tot_rows:
             dev_id = ir.get("device_id", "")
             if_idx = int(ir.get("in_ifindex") or 0)
-            if if_idx <= 0:
+            if if_idx <= 0 and dev_id in dev_has_nonzero_if:
                 continue
             ir_bytes = int(ir.get("bytes") or 0)
             ir_fc = int(ir.get("flow_count") or 0)
             dev_tot_b = dev_totals.get(dev_id, 0)
-            # Keep active NetFlow/NetStream interfaces (up to 50 per device; filter single-flow stray noise <0.01%)
+            # Keep active NetFlow/NetStream interfaces (up to 50 per device; filter stray control-plane noise)
             if dev_added_cnt.get(dev_id, 0) >= 50:
                 continue
             if total_flows_exact > 100 and dev_added_cnt.get(dev_id, 0) >= 1:
-                if ir_fc < 2 and dev_tot_b > 0 and ir_bytes < (dev_tot_b * 0.0001):
+                if ir_fc < 5 and dev_tot_b > 0 and ir_bytes < (dev_tot_b * 0.0005):
                     continue
             dev = snmp_cache.devices.get(dev_id, {})
             dev_ip = dev.get("ip", "0.0.0.0")
-            if_meta = snmp_cache.get_interface(dev_ip, if_idx)
-            if if_meta.get("type") == "SNMP-Polled":
-                if_name = if_meta.get("name") or f"ifIndex-{if_idx}"
-                raw_alias = str(if_meta.get("alias") or "").strip()
-                if_alias = "" if raw_alias.startswith("Interface ") else raw_alias
-            else:
-                if_name = clean_stored_if_name(ir.get("in_if_name", ""), if_idx)
-                if_alias = ""
-            if_label = f"{if_name} ({if_alias})" if if_alias else if_name
             dev_entity = dev.get("hostname") or ir.get("device_entity") or dev_id
+            if if_idx == 0:
+                if_label = f"{dev_entity} (Global Flow)"
+                snmp_ref_mbps = 0.0
+            else:
+                if_meta = snmp_cache.get_interface(dev_ip, if_idx)
+                if if_meta.get("type") == "SNMP-Polled":
+                    if_name = if_meta.get("name") or f"ifIndex-{if_idx}"
+                    raw_alias = str(if_meta.get("alias") or "").strip()
+                    if_alias = "" if raw_alias.startswith("Interface ") else raw_alias
+                else:
+                    if_name = clean_stored_if_name(ir.get("in_if_name", ""), if_idx)
+                    if_alias = ""
+                if_label = f"{if_name} ({if_alias})" if if_alias else if_name
+                snmp_in_mbps = float(if_meta.get("snmp_in_mbps") or 0.0)
+                snmp_out_mbps = float(if_meta.get("snmp_out_mbps") or 0.0)
+                is_out_only = int(ir.get("out_only_bytes") or 0) > int(ir.get("in_dir_bytes") or 0)
+                snmp_ref_mbps = (
+                    (snmp_out_mbps if snmp_out_mbps > 0 else snmp_in_mbps)
+                    if is_out_only
+                    else (snmp_in_mbps if snmp_in_mbps > 0 else snmp_out_mbps)
+                )
+
+            if_span = dev_span.get(dev_id, actual_span)
             ir_packets = int(ir.get("packets") or 0)
-            flow_mbps = round((ir_bytes * 8.0) / (actual_span * 1_000_000.0), 2)
-            flow_pps = int(round(ir_packets / actual_span))
-            snmp_in_mbps = float(if_meta.get("snmp_in_mbps") or 0.0)
-            scale = 1.0
-            target_mbps = flow_mbps
-            if not is_traffic_filtered and snmp_in_mbps > 0 and flow_mbps > 0:
-                ratio = snmp_in_mbps / flow_mbps
-                if 0.5 <= ratio <= 2.5:
-                    scale = ratio
-                    target_mbps = round(snmp_in_mbps, 2)
-            total_flow_mbps_all += flow_mbps
-            total_target_mbps_all += target_mbps
+            flow_mbps = round((ir_bytes * 8.0) / (if_span * 1_000_000.0), 4)
+            flow_pps = int(round(ir_packets / if_span))
             dev_added_cnt[dev_id] = dev_added_cnt.get(dev_id, 0) + 1
-            iface_target[(dev_id, if_idx)] = {
-                "target_mbps": target_mbps,
-                "scale": scale,
+            candidates.append({
+                "dev_id": dev_id,
+                "if_idx": if_idx,
                 "bytes": ir_bytes,
-                "pps": flow_pps,
+                "dev_tot_b": dev_tot_b,
+                "span": if_span,
+                "flow_mbps": flow_mbps,
+                "flow_pps": flow_pps,
+                "snmp_ref_mbps": snmp_ref_mbps,
                 "if_label": if_label,
                 "device_entity": dev_entity,
                 "site_entity": ir.get("site_entity") or "Core Backbone",
+            })
+
+        # Compute per-device aggregate flow-to-SNMP ratio to calibrate both scaled and unscaled sampling exporters
+        dev_snmp_sum: Dict[str, float] = {}
+        dev_flow_sum: Dict[str, float] = {}
+        for c in candidates:
+            if c["snmp_ref_mbps"] > 0 and c["flow_mbps"] > 0 and c["bytes"] >= (c["dev_tot_b"] * 0.01):
+                did = c["dev_id"]
+                dev_snmp_sum[did] = dev_snmp_sum.get(did, 0.0) + c["snmp_ref_mbps"]
+                dev_flow_sum[did] = dev_flow_sum.get(did, 0.0) + c["flow_mbps"]
+
+        dev_snmp_ratio: Dict[str, float] = {}
+        for did in dev_totals:
+            s_sum = dev_snmp_sum.get(did, 0.0)
+            f_sum = dev_flow_sum.get(did, 0.0)
+            dev_snmp_ratio[did] = (s_sum / f_sum) if (s_sum > 0 and f_sum > 0) else 1.0
+
+        iface_target = {}
+        total_flow_mbps_all = 0.0
+        total_target_mbps_all = 0.0
+        for c in candidates:
+            did = c["dev_id"]
+            if_idx = c["if_idx"]
+            flow_mbps = c["flow_mbps"]
+            snmp_ref_mbps = c["snmp_ref_mbps"]
+            dev_ratio = dev_snmp_ratio.get(did, 1.0)
+            scale = 1.0
+            target_mbps = round(flow_mbps, 2)
+            if not is_traffic_filtered and snmp_ref_mbps > 0 and flow_mbps > 0:
+                if_ratio = snmp_ref_mbps / flow_mbps
+                if (0.3 <= if_ratio <= 3.5) or (0.2 * dev_ratio <= if_ratio <= 5.0 * dev_ratio):
+                    scale = if_ratio
+                    target_mbps = round(snmp_ref_mbps, 2)
+            elif is_traffic_filtered and dev_ratio >= 50.0:
+                scale = dev_ratio
+                target_mbps = round(flow_mbps * dev_ratio, 2)
+
+            total_flow_mbps_all += flow_mbps
+            total_target_mbps_all += target_mbps
+            iface_target[(did, if_idx)] = {
+                "target_mbps": target_mbps,
+                "scale": scale,
+                "bytes": c["bytes"],
+                "span": c["span"],
+                "pps": c["flow_pps"],
+                "if_label": c["if_label"],
+                "device_entity": c["device_entity"],
+                "site_entity": c["site_entity"],
             }
 
         if not is_traffic_filtered and total_target_mbps_all > 0:
@@ -1297,20 +1377,20 @@ class TrafficPatternEngine:
         # Build bounded source SQL (flows_1m_agg is already ~57x pre-aggregated; raw fallback bounds per device)
         if use_agg:
             flows_source_sql = "flows_1m_agg"
-            flows_where_sql = f"WHERE {where_clause} AND (in_ifindex > 0 OR out_ifindex > 0)"
+            flows_where_sql = f"WHERE {where_clause}"
         else:
-            top_devs = sorted(dev_totals.items(), key=lambda x: x[1], reverse=True)[:8]
+            top_devs = sorted(dev_totals.items(), key=lambda x: x[1], reverse=True)[:12]
             if top_devs:
                 unions = []
                 for did, _ in top_devs:
                     safe_did = str(did).replace("'", "''")
                     unions.append(
                         f"(SELECT device_id, in_ifindex, out_ifindex, src_as, src_as_name, dst_ip, application, flow_direction, bytes, packets "
-                        f"FROM raw_flows WHERE {where_clause} AND (in_ifindex > 0 OR out_ifindex > 0) AND device_id = '{safe_did}' ORDER BY bytes DESC LIMIT 50000)"
+                        f"FROM raw_flows WHERE {where_clause} AND device_id = '{safe_did}' ORDER BY bytes DESC LIMIT 50000)"
                     )
                 flows_source_sql = f"({' UNION ALL '.join(unions)}) AS bounded_raw"
             else:
-                flows_source_sql = f"(SELECT device_id, in_ifindex, out_ifindex, src_as, src_as_name, dst_ip, application, flow_direction, bytes, packets FROM raw_flows WHERE {where_clause} AND (in_ifindex > 0 OR out_ifindex > 0) ORDER BY bytes DESC LIMIT 50000) AS bounded_raw"
+                flows_source_sql = f"(SELECT device_id, in_ifindex, out_ifindex, src_as, src_as_name, dst_ip, application, flow_direction, bytes, packets FROM raw_flows WHERE {where_clause} ORDER BY bytes DESC LIMIT 50000) AS bounded_raw"
             flows_where_sql = ""
 
         # Device aggregates for multi-device fairness & ordering
@@ -1336,12 +1416,12 @@ class TrafficPatternEngine:
             FROM (
                 SELECT
                     device_id,
-                    COALESCE(NULLIF(in_ifindex, 0), out_ifindex) AS in_ifindex,
+                    COALESCE(NULLIF(in_ifindex, 0), out_ifindex, 0) AS in_ifindex,
                     COALESCE(NULLIF(src_as_name, ''), 'AS' || src_as::VARCHAR, 'Internal Network') AS src_entity,
                     SUM(bytes) AS bytes
                 FROM {flows_source_sql}
                 {flows_where_sql}
-                GROUP BY device_id, COALESCE(NULLIF(in_ifindex, 0), out_ifindex), src_entity
+                GROUP BY device_id, COALESCE(NULLIF(in_ifindex, 0), out_ifindex, 0), src_entity
                 HAVING SUM(bytes) > 0
             ) s
         ) ranked
@@ -1361,6 +1441,7 @@ class TrafficPatternEngine:
         dev_only_src_mbps: Dict[str, Dict[str, float]] = {}
         src_iface_mbps: Dict[str, Dict[str, float]] = {}
         global_src_mbps: Dict[str, float] = {}
+        src_best_route: Dict[str, tuple] = {}
         for r in src_stage_rows:
             k_if = (r.get("device_id", ""), int(r.get("in_ifindex") or 0))
             meta = iface_target[k_if]
@@ -1373,24 +1454,38 @@ class TrafficPatternEngine:
             dev_only_src_mbps.setdefault(dev_e, {})[src_e] = dev_only_src_mbps.get(dev_e, {}).get(src_e, 0.0) + row_mbps
             src_iface_mbps.setdefault(src_e, {})[meta["if_label"]] = src_iface_mbps.get(src_e, {}).get(meta["if_label"], 0.0) + row_mbps
             global_src_mbps[src_e] = global_src_mbps.get(src_e, 0.0) + row_mbps
+            prev_sr = src_best_route.get(src_e)
+            if prev_sr is None or row_mbps > prev_sr[0]:
+                src_best_route[src_e] = (row_mbps, dev_e, meta["if_label"])
 
-        selected_srcs_set = set()
-        per_dev_quota = min(35, max(10, max_nodes // max(1, len(active_dev_entities))))
-        for dev_e in active_dev_entities:
-            if len(selected_srcs_set) >= max_nodes:
-                break
-            top_dev_srcs = sorted(dev_only_src_mbps.get(dev_e, {}).items(), key=lambda x: x[1], reverse=True)
-            added_for_dev = 0
-            for src_e, _ in top_dev_srcs:
-                if added_for_dev >= per_dev_quota or len(selected_srcs_set) >= max_nodes:
+        all_sorted_srcs = sorted(global_src_mbps.items(), key=lambda x: x[1], reverse=True)
+        if min_prefix_mbps > 0:
+            above_s = [s for s, v in all_sorted_srcs if round(v, 2) >= min_prefix_mbps]
+            individual_srcs = above_s[:45] if above_s else [s for s, _ in all_sorted_srcs[:20]]
+            ind_s_set = set(individual_srcs)
+            # Ensure every active router shows at least its #1 primary Source ASN individually
+            for dev_e in active_dev_entities:
+                if len(individual_srcs) >= 48:
                     break
-                selected_srcs_set.add(src_e)
-                added_for_dev += 1
-        for src_e, _ in sorted(global_src_mbps.items(), key=lambda x: x[1], reverse=True):
-            if len(selected_srcs_set) >= max_nodes:
-                break
-            selected_srcs_set.add(src_e)
-        selected_srcs = sorted(selected_srcs_set, key=lambda s: global_src_mbps.get(s, 0.0), reverse=True)
+                top_dev_src_list = sorted(dev_only_src_mbps.get(dev_e, {}).items(), key=lambda x: x[1], reverse=True)
+                if top_dev_src_list:
+                    top_s = top_dev_src_list[0][0]
+                    if top_s not in ind_s_set:
+                        individual_srcs.append(top_s)
+                        ind_s_set.add(top_s)
+            individual_srcs.sort(key=lambda s: global_src_mbps.get(s, 0.0), reverse=True)
+        else:
+            individual_srcs = [s for s, _ in all_sorted_srcs[:min(max_nodes, 60)]]
+
+        individual_srcs_set = set(individual_srcs)
+        below_srcs = [(s, v) for s, v in all_sorted_srcs if s not in individual_srcs_set and round(v, 2) >= 0.01]
+        thresh_lbl = (
+            f"< {int(min_prefix_mbps) if min_prefix_mbps.is_integer() else min_prefix_mbps} Mbps"
+            if min_prefix_mbps > 0
+            else "Remaining"
+        )
+        combined_src_node_label = f"⊕ Combined {thresh_lbl} ({len(below_srcs)} Sources)" if below_srcs else None
+        selected_srcs = list(individual_srcs)
 
         # 1b-2. Unfragmented Stage 2 -> Stage 3 (Interface -> Destination Prefix)
         sql_pfx_stage = f"""
@@ -1404,12 +1499,12 @@ class TrafficPatternEngine:
             FROM (
                 SELECT
                     device_id,
-                    COALESCE(NULLIF(in_ifindex, 0), out_ifindex) AS in_ifindex,
+                    COALESCE(NULLIF(in_ifindex, 0), out_ifindex, 0) AS in_ifindex,
                     {dst_prefix_expr} AS dst_prefix,
                     SUM(bytes) AS bytes
                 FROM {flows_source_sql}
                 {flows_where_sql}
-                GROUP BY device_id, COALESCE(NULLIF(in_ifindex, 0), out_ifindex), dst_prefix
+                GROUP BY device_id, COALESCE(NULLIF(in_ifindex, 0), out_ifindex, 0), dst_prefix
                 HAVING SUM(bytes) > 0
             ) p
         ) ranked
@@ -1426,8 +1521,8 @@ class TrafficPatternEngine:
             if_pfx_fetched_bytes[k_if] = if_pfx_fetched_bytes.get(k_if, 0) + int(r.get("bytes") or 0)
 
         if_pfx_mbps: Dict[Any, Dict[str, float]] = {}
-        dev_only_pfx_mbps: Dict[str, Dict[str, float]] = {}
         global_pfx_mbps: Dict[str, float] = {}
+        pfx_best_route: Dict[str, tuple] = {}
         for r in pfx_stage_rows:
             k_if = (r.get("device_id", ""), int(r.get("in_ifindex") or 0))
             meta = iface_target[k_if]
@@ -1436,38 +1531,22 @@ class TrafficPatternEngine:
             denom_b = max(int(meta["bytes"]), if_pfx_fetched_bytes.get(k_if, 0), 1) if use_agg else max(if_pfx_fetched_bytes.get(k_if, 0), 1)
             row_mbps = float(meta["target_mbps"]) * (b_val / denom_b)
             if_pfx_mbps.setdefault(k_if, {})[pfx_e] = if_pfx_mbps.get(k_if, {}).get(pfx_e, 0.0) + row_mbps
-            dev_id = k_if[0]
-            dev_only_pfx_mbps.setdefault(dev_id, {})[pfx_e] = dev_only_pfx_mbps.get(dev_id, {}).get(pfx_e, 0.0) + row_mbps
             global_pfx_mbps[pfx_e] = global_pfx_mbps.get(pfx_e, 0.0) + row_mbps
+            prev_pr = pfx_best_route.get(pfx_e)
+            if prev_pr is None or row_mbps > prev_pr[0]:
+                pfx_best_route[pfx_e] = (row_mbps, meta["device_entity"], meta["if_label"])
 
-        selected_pfxs_set = set()
-        # Interface connectivity guarantee: up to top 2 prefixes per active interface
-        for k_if, _ in ordered_ifaces:
-            if len(selected_pfxs_set) >= max_nodes:
-                break
-            top_if_pfxs = sorted(if_pfx_mbps.get(k_if, {}).items(), key=lambda x: x[1], reverse=True)
-            for pfx_e, _ in top_if_pfxs[:2]:
-                if len(selected_pfxs_set) >= max_nodes:
-                    break
-                selected_pfxs_set.add(pfx_e)
-        # Multi-device fairness across routers
-        per_dev_pfx_quota = min(40, max(12, max_nodes // max(1, len(active_dev_ids))))
-        for dev_id in active_dev_ids:
-            if len(selected_pfxs_set) >= max_nodes:
-                break
-            top_dev_pfxs = sorted(dev_only_pfx_mbps.get(dev_id, {}).items(), key=lambda x: x[1], reverse=True)
-            added_pfx = 0
-            for pfx_e, _ in top_dev_pfxs:
-                if added_pfx >= per_dev_pfx_quota or len(selected_pfxs_set) >= max_nodes:
-                    break
-                selected_pfxs_set.add(pfx_e)
-                added_pfx += 1
-        # Fill remaining capacity globally
-        for pfx_e, _ in sorted(global_pfx_mbps.items(), key=lambda x: x[1], reverse=True):
-            if len(selected_pfxs_set) >= max_nodes:
-                break
-            selected_pfxs_set.add(pfx_e)
-        selected_pfxs = sorted(selected_pfxs_set, key=lambda p: global_pfx_mbps.get(p, 0.0), reverse=True)
+        all_sorted_pfxs = sorted(global_pfx_mbps.items(), key=lambda x: x[1], reverse=True)
+        if min_prefix_mbps > 0:
+            above_p = [p for p, v in all_sorted_pfxs if round(v, 2) >= min_prefix_mbps]
+            individual_pfxs = above_p[:max_nodes] if above_p else [p for p, _ in all_sorted_pfxs[:20]]
+        else:
+            individual_pfxs = [p for p, _ in all_sorted_pfxs[:max_nodes]]
+
+        individual_pfxs_set = set(individual_pfxs)
+        below_pfxs = [(p, v) for p, v in all_sorted_pfxs if p not in individual_pfxs_set and round(v, 2) >= 0.01]
+        combined_pfx_node_label = f"⊕ Combined {thresh_lbl} ({len(below_pfxs)} Prefixes)" if below_pfxs else None
+        selected_pfxs = list(individual_pfxs)
 
         # Node color palette
         PALETTE = [
@@ -1479,17 +1558,27 @@ class TrafficPatternEngine:
         nodes_map = {}
         links_dict = {}
 
-        def get_node(node_id: str, display: str, stage_name: str, depth: int) -> str:
+        def get_node(
+            node_id: str,
+            display: str,
+            stage_name: str,
+            depth: int,
+            color_override: Optional[str] = None,
+            extra: Optional[Dict[str, Any]] = None,
+        ) -> str:
             key = f"{depth}::{node_id}"
             if key not in nodes_map:
-                color = PALETTE[len(nodes_map) % len(PALETTE)]
-                nodes_map[key] = {
+                color = color_override or PALETTE[len(nodes_map) % len(PALETTE)]
+                node_obj = {
                     "name": key,
                     "display": display,
                     "stage": stage_name,
                     "depth": depth,
                     "itemStyle": {"color": color}
                 }
+                if extra:
+                    node_obj.update(extra)
+                nodes_map[key] = node_obj
             return key
 
         def add_link(s_key: str, t_key: str, val: float, s_disp: str, t_disp: str):
@@ -1526,7 +1615,7 @@ class TrafficPatternEngine:
                     filtered.pop(max_i)
             return filtered
 
-        # Prepare Stage 0 -> 1 links and track linked sources
+        # Prepare Stage 0 -> 1 links and track linked sources (with combined <threshold bucket appended last)
         stage0_links = []
         linked_srcs = set()
         for dev_e in active_dev_entities:
@@ -1536,11 +1625,18 @@ class TrafficPatternEngine:
                 for s in selected_srcs
                 if dev_src_mbps.get((dev_e, s), 0.0) > 0.0
             ]
+            if combined_src_node_label:
+                comb_dev_src_val = sum(
+                    v for s, v in dev_only_src_mbps.get(dev_e, {}).items()
+                    if s not in individual_srcs_set
+                )
+                if comb_dev_src_val > 0.0:
+                    pairs.append((combined_src_node_label, comb_dev_src_val))
             for s, val in _cap_links(pairs, dev_cap):
                 linked_srcs.add(s)
                 stage0_links.append((s, dev_e, val))
 
-        # Prepare Stage 2 -> 3 links and track linked prefixes
+        # Prepare Stage 2 -> 3 links and track linked prefixes (with combined <threshold bucket appended last)
         stage2_links = []
         linked_pfxs = set()
         for k_if, meta in ordered_ifaces:
@@ -1548,6 +1644,10 @@ class TrafficPatternEngine:
                 continue
             pfx_dict = if_pfx_mbps.get(k_if, {})
             pairs = [(p, pfx_dict[p]) for p in selected_pfxs if pfx_dict.get(p, 0.0) > 0.0]
+            if combined_pfx_node_label:
+                comb_if_val = sum(v for p, v in pfx_dict.items() if p not in individual_pfxs_set)
+                if comb_if_val > 0.0:
+                    pairs.append((combined_pfx_node_label, comb_if_val))
             for p, val in _cap_links(pairs, float(meta["target_mbps"])):
                 linked_pfxs.add(p)
                 stage2_links.append((k_if, meta, p, val))
@@ -1556,6 +1656,15 @@ class TrafficPatternEngine:
         for s in selected_srcs:
             if s in linked_srcs:
                 get_node(s, s, "Source ASN / Entity", 0)
+        if combined_src_node_label and combined_src_node_label in linked_srcs:
+            get_node(
+                combined_src_node_label,
+                combined_src_node_label,
+                "Source ASN / Entity",
+                0,
+                color_override="#64748b",
+                extra={"is_combined_sources": True},
+            )
         for dev_e in active_dev_entities:
             if round(float(dev_entity_target_mbps.get(dev_e, 0.0)), 2) >= 0.01:
                 get_node(dev_e, dev_e, "Router / Switch", 1)
@@ -1565,10 +1674,27 @@ class TrafficPatternEngine:
         for p in selected_pfxs:
             if p in linked_pfxs:
                 get_node(p, p, "Destination Prefix", 3)
+        if combined_pfx_node_label and combined_pfx_node_label in linked_pfxs:
+            get_node(
+                combined_pfx_node_label,
+                combined_pfx_node_label,
+                "Destination Prefix",
+                3,
+                color_override="#f59e0b",
+                extra={"is_combined_prefixes": True},
+            )
 
         # Emit Sankey links
         for s, dev_e, val in stage0_links:
-            k1 = get_node(s, s, "Source ASN / Entity", 0)
+            is_comb_s = (s == combined_src_node_label)
+            k1 = get_node(
+                s,
+                s,
+                "Source ASN / Entity",
+                0,
+                color_override="#64748b" if is_comb_s else None,
+                extra={"is_combined_sources": True} if is_comb_s else None,
+            )
             k2 = get_node(dev_e, dev_e, "Router / Switch", 1)
             add_link(k1, k2, val, s, dev_e)
 
@@ -1581,8 +1707,16 @@ class TrafficPatternEngine:
                 add_link(k2, k3, val_if, dev_e, meta["if_label"])
 
         for k_if, meta, p, val in stage2_links:
+            is_comb_p = (p == combined_pfx_node_label)
             k3 = get_node(meta["sankey_if_id"], meta["if_label"], "Interface (ifAlias)", 2)
-            k4 = get_node(p, p, "Destination Prefix", 3)
+            k4 = get_node(
+                p,
+                p,
+                "Destination Prefix",
+                3,
+                color_override="#f59e0b" if is_comb_p else None,
+                extra={"is_combined_prefixes": True} if is_comb_p else None,
+            )
             add_link(k3, k4, val, meta["if_label"], p)
 
         # Round link values
@@ -1590,6 +1724,46 @@ class TrafficPatternEngine:
         for l in links_dict.values():
             l["value"] = round(l["value"], 2)
             sankey_links.append(l)
+
+        combined_pfx_list = [
+            {
+                "rank": idx,
+                "dst_prefix": p,
+                "mbps": round(v, 2),
+                "total_gb": round((v * actual_span) / (8.0 * 1024.0), 3),
+                "share_pct": round((v / max(0.01, total_mbps)) * 100.0, 2),
+                "device_name": pfx_best_route.get(p, (0, "", ""))[1],
+                "if_label": pfx_best_route.get(p, (0, "", ""))[2],
+            }
+            for idx, (p, v) in enumerate(below_pfxs[:1500], 1)
+        ]
+        combined_prefixes_payload = {
+            "threshold_mbps": min_prefix_mbps,
+            "label": combined_pfx_node_label or "",
+            "count": len(below_pfxs),
+            "total_mbps": round(sum(v for _, v in below_pfxs), 2),
+            "prefixes": combined_pfx_list,
+        }
+
+        combined_src_list = [
+            {
+                "rank": idx,
+                "src_entity": s,
+                "mbps": round(v, 2),
+                "total_gb": round((v * actual_span) / (8.0 * 1024.0), 3),
+                "share_pct": round((v / max(0.01, total_mbps)) * 100.0, 2),
+                "device_name": src_best_route.get(s, (0, "", ""))[1],
+                "if_label": src_best_route.get(s, (0, "", ""))[2],
+            }
+            for idx, (s, v) in enumerate(below_srcs[:1000], 1)
+        ]
+        combined_sources_payload = {
+            "threshold_mbps": min_prefix_mbps,
+            "label": combined_src_node_label or "",
+            "count": len(below_srcs),
+            "total_mbps": round(sum(v for _, v in below_srcs), 2),
+            "sources": combined_src_list,
+        }
 
         # 1c. Detailed Table Rows (bounded per-device top 150, NO synthetic "Other" rows)
         sql_flows = f"""
@@ -1600,7 +1774,7 @@ class TrafficPatternEngine:
             FROM (
                 SELECT 
                     device_id,
-                    COALESCE(NULLIF(in_ifindex, 0), out_ifindex) AS in_ifindex,
+                    COALESCE(NULLIF(in_ifindex, 0), out_ifindex, 0) AS in_ifindex,
                     COALESCE(NULLIF(src_as_name, ''), 'AS' || src_as::VARCHAR, 'Internal Network') AS src_entity,
                     {dst_prefix_expr} AS dst_prefix,
                     MAX(application) AS application,
@@ -1610,7 +1784,7 @@ class TrafficPatternEngine:
                     ROUND(SUM(packets) * 1.0 / {actual_span}, 0) AS pps
                 FROM {flows_source_sql}
                 {flows_where_sql}
-                GROUP BY device_id, COALESCE(NULLIF(in_ifindex, 0), out_ifindex), src_entity, dst_prefix, flow_direction
+                GROUP BY device_id, COALESCE(NULLIF(in_ifindex, 0), out_ifindex, 0), src_entity, dst_prefix, flow_direction
             ) agg
         ) ranked
         WHERE dev_rn <= 150
@@ -1627,7 +1801,8 @@ class TrafficPatternEngine:
             r["device_entity"] = meta["device_entity"]
             r["site_entity"] = meta["site_entity"]
             r["if_label"] = meta["if_label"]
-            r["mbps"] = round(float(r.get("mbps") or 0.0) * meta["scale"], 2)
+            if_mbps = (int(r.get("bytes") or 0) * 8.0) / (meta["span"] * 1_000_000.0)
+            r["mbps"] = round(if_mbps * meta["scale"], 2)
 
         rows.sort(key=lambda r: float(r.get("mbps") or 0.0), reverse=True)
         rows = rows[:300]
@@ -1747,7 +1922,9 @@ class TrafficPatternEngine:
             "table": table_rows,
             "timeseries": timeseries,
             "treemap": treemap,
-            "sunburst": treemap_children
+            "sunburst": treemap_children,
+            "combined_prefixes": combined_prefixes_payload,
+            "combined_sources": combined_sources_payload,
         }
 
     def get_multi_parameter_flows(self, group_by: str = "IP_TO_IP", minutes: int = 60, limit: int = 50, start_time: str = None, end_time: str = None) -> Dict[str, Any]:

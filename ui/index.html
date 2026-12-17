@@ -494,8 +494,8 @@
             </div>
             <div>
               <label class="block text-slate-400 font-semibold mb-1">Exporter Device / Router</label>
-              <select id="pat-device" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
-                <option value="">All Devices</option>
+              <select id="pat-device" onchange="onPatternDeviceChange(this.value)" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
+                <option value="">All Active Devices</option>
               </select>
             </div>
             <div>
@@ -731,19 +731,20 @@
                   <div class="flex items-center space-x-1.5 text-slate-300"><span class="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-sm shadow-emerald-400/50"></span><span class="font-bold">3. Interface (ifAlias)</span></div>
                   <div class="flex items-center space-x-1.5 text-slate-300"><span class="w-2.5 h-2.5 rounded-full bg-blue-500 shadow-sm shadow-blue-500/50"></span><span class="font-bold">4. Destination Prefix</span></div>
                 </div>
-                <div class="flex items-center space-x-2 shrink-0">
-                  <label for="pat-max-nodes" class="text-slate-400 font-semibold">Max Prefixes &amp; Sources:</label>
-                  <select id="pat-max-nodes" onchange="executePatternQuery()" class="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-cyan-300 font-semibold outline-none focus:border-cyan-500">
-                    <option value="80">Top 80 Prefixes &amp; Sources</option>
-                    <option value="150" selected>Top 150 Prefixes &amp; Sources</option>
-                    <option value="250">Top 250 Prefixes &amp; Sources</option>
-                    <option value="400">Top 400 Prefixes &amp; Sources (Max)</option>
+                <div class="flex flex-wrap items-center gap-2 shrink-0">
+                  <button id="btn-combined-prefixes-pill" type="button" onclick="openCombinedEntitiesModal('prefixes')" class="hidden px-2.5 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 font-semibold transition"></button>
+                  <label for="pat-min-mbps" class="text-slate-400 font-semibold">Combine Below:</label>
+                  <select id="pat-min-mbps" onchange="executePatternQuery()" class="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-cyan-300 font-semibold outline-none focus:border-cyan-500">
+                    <option value="100" selected>&ge; 100 Mbps (Combine &lt; 100M)</option>
+                    <option value="50">&ge; 50 Mbps (Combine &lt; 50M)</option>
+                    <option value="250">&ge; 250 Mbps (Combine &lt; 250M)</option>
+                    <option value="500">&ge; 500 Mbps (Combine &lt; 500M)</option>
+                    <option value="10">&ge; 10 Mbps (Combine &lt; 10M)</option>
+                    <option value="0">All Individual (Top 100)</option>
                   </select>
                 </div>
               </div>
-              <div class="max-h-[80vh] overflow-y-auto overflow-x-hidden rounded-lg border border-slate-800/60 bg-slate-950/30">
-                <div id="chart-pattern-sankey" class="w-full h-[600px]"></div>
-              </div>
+              <div id="chart-pattern-sankey" class="w-full h-[640px]"></div>
             </div>
 
             <!-- VIEW 2: RANKED BARS -->
@@ -2540,6 +2541,68 @@ interface 100GE1/0/1
     </div>
   </div>
 
+  <!-- ================= COMBINED PREFIXES / SOURCES LIST MODAL ================= -->
+  <div id="modal-combined-entities" class="fixed inset-0 z-50 hidden bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass-card border border-amber-500/40 rounded-2xl max-w-5xl w-full p-6 space-y-4 shadow-2xl">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
+        <div>
+          <h3 id="comb-modal-title" class="text-base font-bold text-white flex items-center space-x-2">
+            <i class="fa-solid fa-layer-group text-amber-400"></i>
+            <span>Combined Prefixes</span>
+          </h3>
+          <p id="comb-modal-subtitle" class="text-xs text-slate-400 mt-0.5">All entities combined below the Sankey display threshold</p>
+        </div>
+        <div class="flex items-center space-x-2">
+          <button onclick="exportCombinedEntitiesCSV()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold flex items-center space-x-1.5">
+            <i class="fa-solid fa-download text-cyan-400"></i>
+            <span>CSV</span>
+          </button>
+          <button onclick="closeCombinedEntitiesModal()" class="text-slate-400 hover:text-white px-2 py-1"><i class="fa-solid fa-xmark text-lg"></i></button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+        <div class="bg-slate-900/80 p-3 rounded-xl border border-slate-800">
+          <div class="text-slate-400">Combined Count</div>
+          <div id="comb-kpi-count" class="text-lg font-bold text-amber-400 font-mono mt-0.5">0</div>
+        </div>
+        <div class="bg-slate-900/80 p-3 rounded-xl border border-slate-800">
+          <div class="text-slate-400">Combined Throughput</div>
+          <div id="comb-kpi-mbps" class="text-lg font-bold text-cyan-400 font-mono mt-0.5">0 Mbps</div>
+        </div>
+        <div class="bg-slate-900/80 p-3 rounded-xl border border-slate-800">
+          <div class="text-slate-400">Share of Matched Traffic</div>
+          <div id="comb-kpi-share" class="text-lg font-bold text-emerald-400 font-mono mt-0.5">0%</div>
+        </div>
+      </div>
+
+      <div class="relative">
+        <i class="fa-solid fa-magnifying-glass absolute left-3 top-2.5 text-slate-500 text-xs"></i>
+        <input type="text" id="comb-modal-search" oninput="filterCombinedEntitiesTable(this.value)" placeholder="Search prefix, ASN, router hostname, or interface description..." class="w-full bg-slate-900 border border-slate-700 rounded-lg pl-9 pr-3 py-2 text-xs text-slate-200 outline-none focus:border-amber-500">
+      </div>
+
+      <div class="overflow-x-auto max-h-[55vh] overflow-y-auto rounded-xl border border-slate-800">
+        <table class="w-full text-left text-xs">
+          <thead class="sticky top-0 bg-slate-900 z-10">
+            <tr class="text-slate-400 border-b border-slate-800">
+              <th class="py-2.5 px-3">#</th>
+              <th id="comb-th-entity" class="py-2.5 px-3">Destination Prefix</th>
+              <th class="py-2.5 px-3">Router / Device</th>
+              <th class="py-2.5 px-3">Top Interface (ifAlias)</th>
+              <th class="py-2.5 px-3 text-right text-cyan-400">Throughput</th>
+              <th class="py-2.5 px-3 text-right">Volume (GB)</th>
+              <th class="py-2.5 px-3 text-right">Share</th>
+              <th class="py-2.5 px-3 text-right">Action</th>
+            </tr>
+          </thead>
+          <tbody id="comb-modal-body" class="divide-y divide-slate-800/60 font-mono">
+            <tr><td colspan="8" class="py-6 text-center text-slate-500">No combined entries available.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
   <!-- ================= CLEAR HISTORICAL DATA MODAL ================= -->
   <div id="clear-data-modal" class="fixed inset-0 z-50 hidden bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="glass-card border border-rose-500/40 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
@@ -2605,7 +2668,7 @@ interface 100GE1/0/1
   <div id="toast-container" class="fixed bottom-5 right-5 z-50 space-y-2"></div>
 
   <!-- Scripts -->
-  <script src="/static/js/charts.js"></script>
-  <script src="/static/js/app.js"></script>
+  <script src="/static/js/charts.js?v=2.10.2"></script>
+  <script src="/static/js/app.js?v=2.10.2"></script>
 </body>
 </html>

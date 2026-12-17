@@ -86,7 +86,7 @@ document.addEventListener('visibilitychange', () => {
 const UI_STATE_KEY = 'aegisflow_ui_state_v1';
 const PERSISTED_INPUT_IDS = [
   'pat-src-as', 'pat-dst-as', 'pat-src-country', 'pat-dst-country',
-  'pat-src-prefix', 'pat-dst-prefix', 'pat-prefix-mask', 'pat-max-nodes', 'pat-in-if',
+  'pat-src-prefix', 'pat-dst-prefix', 'pat-prefix-mask', 'pat-min-mbps', 'pat-in-if',
   'pat-device', 'pat-device-name', 'pat-if-desc', 'pat-app', 'pat-dscp',
   'pat-direction', 'pat-upstream', 'pat-service', 'pat-time',
   'pat-start-datetime', 'pat-end-datetime',
@@ -1182,17 +1182,21 @@ let activePatternMultiviewData = null;
 let currentPatternPreset = 'DYNAMIC';
 
 async function loadPatternStudio() {
-  if (!patternOptionsLoaded) {
-    try {
-      const res = await fetch('/api/v1/pattern/options');
-      const opts = await res.json();
-      
-      const devSelect = document.getElementById('pat-device');
-      if (devSelect && opts.devices) {
-        devSelect.innerHTML = '<option value="">All Exporter Devices (1,000+)</option>' + 
-          opts.devices.map(d => `<option value="${d.device_id}">${d.device_name} (${d.vendor} - ${d.site})</option>`).join('');
-      }
+  try {
+    const res = await fetch('/api/v1/pattern/options');
+    const opts = await res.json();
 
+    const devSelect = document.getElementById('pat-device');
+    if (devSelect && opts.devices) {
+      const prevDev = devSelect.value;
+      devSelect.innerHTML = `<option value="">All Active Devices (${opts.devices.length} Routers)</option>` +
+        opts.devices.map(d => `<option value="${d.device_id}">${d.device_name} (${d.vendor} - ${d.site})</option>`).join('');
+      if (prevDev && opts.devices.some(d => d.device_id === prevDev)) {
+        devSelect.value = prevDev;
+      }
+    }
+
+    if (!patternOptionsLoaded) {
       const upSelect = document.getElementById('pat-upstream');
       if (upSelect && opts.upstream_providers) {
         upSelect.innerHTML = '<option value="">All Providers (Transit & Peering)</option>' +
@@ -1213,12 +1217,25 @@ async function loadPatternStudio() {
 
       patternOptionsLoaded = true;
       restoreUIStateInputs();
-    } catch (e) {
-      console.error('Failed to load pattern options:', e);
     }
+  } catch (e) {
+    console.error('Failed to load pattern options:', e);
   }
 
   // Execute initial pattern query
+  executePatternQuery();
+}
+
+function onPatternDeviceChange(val) {
+  const devNameEl = document.getElementById('pat-device-name');
+  if (devNameEl) devNameEl.value = '';
+  if (!val) {
+    const inIfEl = document.getElementById('pat-in-if');
+    const ifDescEl = document.getElementById('pat-if-desc');
+    if (inIfEl) inIfEl.value = '';
+    if (ifDescEl) ifDescEl.value = '';
+  }
+  updateDrilldownBanner();
   executePatternQuery();
 }
 
@@ -1496,7 +1513,7 @@ async function executePatternQuery() {
     src_prefix: document.getElementById('pat-src-prefix').value || null,
     dst_prefix: document.getElementById('pat-dst-prefix').value || null,
     prefix_mask: parseInt(document.getElementById('pat-prefix-mask')?.value || '24', 10),
-    max_nodes: parseInt(document.getElementById('pat-max-nodes')?.value || '150', 10),
+    min_prefix_mbps: parseFloat(document.getElementById('pat-min-mbps')?.value ?? '100'),
     in_if_name: document.getElementById('pat-in-if').value || null,
     device_id: document.getElementById('pat-device').value || null,
     device_name: document.getElementById('pat-device-name')?.value.trim() || null,
@@ -1529,6 +1546,19 @@ async function executePatternQuery() {
     const data = await queryRes.json();
     const multiview = await multiRes.json();
     activePatternMultiviewData = multiview;
+
+    // Update combined prefixes pill
+    const combPill = document.getElementById('btn-combined-prefixes-pill');
+    if (combPill) {
+      const cp = multiview.combined_prefixes;
+      if (cp && cp.count > 0) {
+        const threshTxt = cp.threshold_mbps > 0 ? `<${cp.threshold_mbps}M` : 'Long-Tail';
+        combPill.innerHTML = `<i class="fa-solid fa-layer-group mr-1"></i>${cp.count} Combined (${threshTxt} · ${Number(cp.total_mbps || 0).toLocaleString()} Mbps)`;
+        combPill.classList.remove('hidden');
+      } else {
+        combPill.classList.add('hidden');
+      }
+    }
 
     // Update Pattern KPIs
     const sm = multiview.summary || data.summary || {};
@@ -1632,7 +1662,7 @@ function resetPatternFilterFields() {
   document.getElementById('pat-src-prefix').value = '';
   document.getElementById('pat-dst-prefix').value = '';
   if (document.getElementById('pat-prefix-mask')) document.getElementById('pat-prefix-mask').value = '24';
-  if (document.getElementById('pat-max-nodes')) document.getElementById('pat-max-nodes').value = '150';
+  if (document.getElementById('pat-min-mbps')) document.getElementById('pat-min-mbps').value = '100';
   document.getElementById('pat-in-if').value = '';
   document.getElementById('pat-device').value = '';
   if (document.getElementById('pat-device-name')) document.getElementById('pat-device-name').value = '';
@@ -1658,7 +1688,7 @@ function resetPatternFilters() {
 function applySankeyStageFilter(depth, rawDisplay) {
   if (!rawDisplay) return false;
   const val = String(rawDisplay).trim();
-  if (val.startsWith('Other ') || val === 'Mixed / Long-Tail') return false;
+  if (val.startsWith('Other ') || val.startsWith('⊕ Combined') || val === 'Mixed / Long-Tail') return false;
 
   if (depth === 0) {
     const el = document.getElementById('pat-src-as');
@@ -1666,8 +1696,23 @@ function applySankeyStageFilter(depth, rawDisplay) {
     return true;
   }
   if (depth === 1) {
-    const el = document.getElementById('pat-device-name');
-    if (el) el.value = val;
+    const devClean = val.replace(/\s*\([\d,.]+\s*Mbps\)\s*$/i, '').trim();
+    const sel = document.getElementById('pat-device');
+    let matchedId = '';
+    if (sel) {
+      Array.from(sel.options).forEach(opt => {
+        if (opt.value && opt.text.toLowerCase().includes(devClean.toLowerCase())) {
+          matchedId = opt.value;
+        }
+      });
+    }
+    const nameEl = document.getElementById('pat-device-name');
+    if (sel && matchedId) {
+      sel.value = matchedId;
+      if (nameEl) nameEl.value = '';
+    } else if (nameEl) {
+      nameEl.value = devClean;
+    }
     return true;
   }
   if (depth === 2) {
@@ -1700,10 +1745,18 @@ function applySankeyStageFilter(depth, rawDisplay) {
 
 window.handleSankeyDrilldown = function(payload) {
   if (!payload) return;
+  const dispStr = String(payload.display || '').trim();
+  if (payload.type === 'node' && (payload.isCombinedPrefixes || (dispStr.startsWith('⊕ Combined') && payload.depth === 3))) {
+    openCombinedEntitiesModal('prefixes');
+    return;
+  }
+  if (payload.type === 'node' && (payload.isCombinedSources || (dispStr.startsWith('⊕ Combined') && payload.depth === 0))) {
+    openCombinedEntitiesModal('sources');
+    return;
+  }
   if (payload.type === 'node' && payload.depth === 3) {
-    const val = String(payload.display || '').trim();
-    if (val && !val.startsWith('Other ')) {
-      openSubnetHistoryModal(val);
+    if (dispStr && !dispStr.startsWith('Other ')) {
+      openSubnetHistoryModal(dispStr);
     }
     return;
   }
@@ -3409,4 +3462,138 @@ async function openDeviceDetailsModal(deviceId) {
 
 function closeDeviceDetailsModal() {
   document.getElementById('modal-device-details').classList.add('hidden');
+}
+
+// ================= COMBINED (< 100 Mbps) PREFIXES / SOURCES MODAL =================
+
+let currentCombinedModalMode = 'prefixes';
+let activeCombinedModalItems = [];
+
+function openCombinedEntitiesModal(mode = 'prefixes') {
+  currentCombinedModalMode = mode === 'sources' ? 'sources' : 'prefixes';
+  if (!activePatternMultiviewData) {
+    showToast('Run a Pattern query first', 'warning');
+    return;
+  }
+  const modal = document.getElementById('modal-combined-entities');
+  if (!modal) return;
+  modal.classList.remove('hidden');
+
+  const searchEl = document.getElementById('comb-modal-search');
+  if (searchEl) searchEl.value = '';
+
+  const isSrc = currentCombinedModalMode === 'sources';
+  const payload = isSrc ? (activePatternMultiviewData.combined_sources || {}) : (activePatternMultiviewData.combined_prefixes || {});
+  const items = isSrc ? (payload.sources || []) : (payload.prefixes || []);
+  activeCombinedModalItems = items;
+
+  const thresh = Number(payload.threshold_mbps ?? 100);
+  const threshLbl = thresh > 0 ? `< ${thresh} Mbps` : 'Long-Tail';
+  const titleEl = document.getElementById('comb-modal-title');
+  const subEl = document.getElementById('comb-modal-subtitle');
+  const thEl = document.getElementById('comb-th-entity');
+
+  if (titleEl) {
+    titleEl.innerHTML = `<i class="fa-solid fa-layer-group text-amber-400"></i><span>${isSrc ? `Combined ${threshLbl} Source ASNs` : `Combined ${threshLbl} Destination Prefixes`}</span>`;
+  }
+  if (subEl) {
+    subEl.innerText = isSrc
+      ? `All Source ASNs combined below ${threshLbl} — click any row to filter Sankey`
+      : `All Destination Prefixes combined below ${threshLbl} — inspect BW history or filter Sankey`;
+  }
+  if (thEl) thEl.innerText = isSrc ? 'Source ASN / Entity' : 'Destination Prefix';
+
+  const totalMatched = Number(activePatternMultiviewData.summary?.total_mbps || 0);
+  const combMbps = Number(payload.total_mbps || 0);
+  const sharePct = totalMatched > 0 ? ((combMbps / totalMatched) * 100).toFixed(2) : '0.00';
+
+  document.getElementById('comb-kpi-count').innerText = Number(payload.count || items.length).toLocaleString();
+  document.getElementById('comb-kpi-mbps').innerText = `${combMbps.toLocaleString()} Mbps`;
+  document.getElementById('comb-kpi-share').innerText = `${sharePct}%`;
+
+  renderCombinedEntitiesTable(items);
+}
+
+function closeCombinedEntitiesModal() {
+  const modal = document.getElementById('modal-combined-entities');
+  if (modal) modal.classList.add('hidden');
+}
+
+function renderCombinedEntitiesTable(items) {
+  const tbody = document.getElementById('comb-modal-body');
+  if (!tbody) return;
+  if (!items || !items.length) {
+    tbody.innerHTML = '<tr><td colspan="8" class="py-6 text-center text-slate-500">No combined entries matching filter.</td></tr>';
+    return;
+  }
+
+  const isSrc = currentCombinedModalMode === 'sources';
+  tbody.innerHTML = items.map(item => {
+    const val = isSrc ? (item.src_entity || '') : (item.dst_prefix || '');
+    const safeVal = String(val).replace(/'/g, "\\'");
+    const actionBtns = isSrc
+      ? `<button onclick="drilldownFromCombinedModal('pat-src-as', '${safeVal}')" class="px-2 py-0.5 rounded bg-cyan-600/20 hover:bg-cyan-600/40 text-cyan-300 border border-cyan-500/40 text-[10px] font-sans font-semibold">Filter Sankey</button>`
+      : `<div class="inline-flex items-center space-x-1">
+           <button onclick="openSubnetHistoryModal('${safeVal}')" class="px-2 py-0.5 rounded bg-purple-600/20 hover:bg-purple-600/40 text-purple-300 border border-purple-500/40 text-[10px] font-sans font-semibold">BW History</button>
+           <button onclick="drilldownFromCombinedModal('pat-dst-prefix', '${safeVal}')" class="px-2 py-0.5 rounded bg-cyan-600/20 hover:bg-cyan-600/40 text-cyan-300 border border-cyan-500/40 text-[10px] font-sans font-semibold">Filter</button>
+         </div>`;
+    return `
+      <tr class="hover:bg-slate-800/50 transition">
+        <td class="py-2 px-3 text-slate-500">${item.rank}</td>
+        <td class="py-2 px-3 ${isSrc ? 'text-cyan-400' : 'text-purple-400'} font-bold">${val}</td>
+        <td class="py-2 px-3 text-slate-200">${item.device_name || '-'}</td>
+        <td class="py-2 px-3 text-slate-300 truncate max-w-xs">${item.if_label || '-'}</td>
+        <td class="py-2 px-3 text-right text-cyan-400 font-bold">${Number(item.mbps || 0).toLocaleString()} Mbps</td>
+        <td class="py-2 px-3 text-right text-emerald-400">${Number(item.total_gb || 0).toLocaleString()} GB</td>
+        <td class="py-2 px-3 text-right text-slate-400">${item.share_pct}%</td>
+        <td class="py-2 px-3 text-right">${actionBtns}</td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function filterCombinedEntitiesTable(term) {
+  const q = String(term || '').toLowerCase().trim();
+  if (!q) {
+    renderCombinedEntitiesTable(activeCombinedModalItems);
+    return;
+  }
+  const filtered = activeCombinedModalItems.filter(item =>
+    String(item.dst_prefix || item.src_entity || '').toLowerCase().includes(q) ||
+    String(item.device_name || '').toLowerCase().includes(q) ||
+    String(item.if_label || '').toLowerCase().includes(q)
+  );
+  renderCombinedEntitiesTable(filtered);
+}
+
+function drilldownFromCombinedModal(inputId, val) {
+  closeCombinedEntitiesModal();
+  const el = document.getElementById(inputId);
+  if (el) el.value = val;
+  updateDrilldownBanner();
+  executePatternQuery();
+}
+
+function exportCombinedEntitiesCSV() {
+  if (!activeCombinedModalItems || !activeCombinedModalItems.length) {
+    showToast('No combined entries to export', 'error');
+    return;
+  }
+  const isSrc = currentCombinedModalMode === 'sources';
+  const headers = ['Rank', isSrc ? 'Source ASN' : 'Destination Prefix', 'Router / Device', 'Top Interface', 'Throughput (Mbps)', 'Volume (GB)', 'Share (%)'];
+  const csv = [
+    headers.join(','),
+    ...activeCombinedModalItems.map(r =>
+      `${r.rank},"${isSrc ? r.src_entity : r.dst_prefix}","${r.device_name || ''}","${r.if_label || ''}",${r.mbps},${r.total_gb},${r.share_pct}`
+    )
+  ].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `aegisflow_combined_${currentCombinedModalMode}_${Date.now()}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  showToast('Exported combined list CSV successfully', 'success');
 }

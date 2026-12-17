@@ -210,10 +210,20 @@ def parse_netflow_v9(data: bytes, exporter_ip: str) -> Tuple[Dict[str, Any], Lis
                                 val = int.from_bytes(f_bytes, "big")
                                 parsed_rec["raw_bytes"] = val
                                 parsed_rec["bytes"] = val
+                            elif f_type == FIELD_OUT_BYTES:
+                                val = int.from_bytes(f_bytes, "big")
+                                if parsed_rec["raw_bytes"] == 0 and val > 0:
+                                    parsed_rec["raw_bytes"] = val
+                                    parsed_rec["bytes"] = val
                             elif f_type == FIELD_IN_PKTS:
                                 val = int.from_bytes(f_bytes, "big")
                                 parsed_rec["raw_packets"] = val
                                 parsed_rec["packets"] = val
+                            elif f_type == FIELD_OUT_PKTS:
+                                val = int.from_bytes(f_bytes, "big")
+                                if parsed_rec["raw_packets"] == 0 and val > 0:
+                                    parsed_rec["raw_packets"] = val
+                                    parsed_rec["packets"] = val
                             elif f_type == FIELD_SRC_AS:
                                 parsed_rec["src_as"] = int.from_bytes(f_bytes, "big")
                             elif f_type == FIELD_DST_AS:
