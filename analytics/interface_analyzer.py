@@ -2,10 +2,11 @@
 Interface-Level Utilization & Site-to-Site WAN Analytics for AegisFlow
 """
 
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from storage.engine import BaseStorageEngine
 from enrichment.snmp_cache import snmp_cache, clean_stored_if_name
 from analytics.time_utils import utc_cutoff_sql
+from auth.scope_sql import build_user_scope_sql, interface_allowed_by_scope, scope_requires_raw_flows
 
 class InterfaceAnalyzer:
     def __init__(self, storage: BaseStorageEngine):
@@ -25,13 +26,18 @@ class InterfaceAnalyzer:
         device_name: str = None,
         if_description: str = None,
         status_filter: str = None,
+        user_scope: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Calculates interface-level (IN / OUT) utilization against provisioned bandwidth capacity,
         enriched with SNMP interface descriptions (ifAlias) and true SNMP 64-bit hardware counter rates.
         """
-        src_table = "flows_1m_agg" if self._has_agg(minutes) else "raw_flows"
+        use_agg = (not scope_requires_raw_flows(user_scope)) and self._has_agg(minutes)
+        src_table = "flows_1m_agg" if use_agg else "raw_flows"
         where_parts = [f"timestamp >= {utc_cutoff_sql(minutes=minutes)}"]
+        scope_sql = build_user_scope_sql(user_scope, use_agg=use_agg)
+        if scope_sql:
+            where_parts.append(scope_sql)
         if device_name:
             safe_dev = device_name.replace("'", "''").lower()
             matched_ids = [
@@ -165,8 +171,7 @@ class InterfaceAnalyzer:
             if status_filter and status_str != status_filter.upper():
                 continue
 
-            seen_keys.add(f"{dev_ip}:{if_idx}")
-            results.append({
+            row_obj = {
                 "device_id": dev_id,
                 "device_name": resolved_dev_name,
                 "device_ip": dev_ip,
@@ -190,7 +195,11 @@ class InterfaceAnalyzer:
                 "snmp_out_util_pct": round(min(100.0, out_util), 2),
                 "utilization_pct": eff_util,
                 "status": status_str
-            })
+            }
+            if user_scope and not interface_allowed_by_scope(row_obj, user_scope):
+                continue
+            seen_keys.add(f"{dev_ip}:{if_idx}")
+            results.append(row_obj)
 
         # Also include SNMP-polled interfaces even if no flow records matched
         for key, if_meta in list(snmp_cache.interfaces.items()):
@@ -220,7 +229,7 @@ class InterfaceAnalyzer:
             if status_filter and status_str != status_filter.upper():
                 continue
 
-            results.append({
+            row_obj = {
                 "device_id": dev.get("device_id", if_meta.get("device_id", "")),
                 "device_name": resolved_dev_name,
                 "device_ip": dev_ip,
@@ -244,7 +253,10 @@ class InterfaceAnalyzer:
                 "snmp_out_util_pct": round(min(100.0, out_util), 2),
                 "utilization_pct": eff_util,
                 "status": status_str
-            })
+            }
+            if user_scope and not interface_allowed_by_scope(row_obj, user_scope):
+                continue
+            results.append(row_obj)
 
         return sorted(results, key=lambda x: x["utilization_pct"], reverse=True)[:limit]
 
@@ -255,6 +267,7 @@ class InterfaceAnalyzer:
         minutes: int = 60,
         start_time: str = None,
         end_time: str = None,
+        user_scope: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Returns historical IN/OUT traffic utilization timeseries for a specific interface
@@ -264,6 +277,16 @@ class InterfaceAnalyzer:
         dev = snmp_cache.devices.get(device_id, {})
         dev_ip = dev.get("ip", "0.0.0.0")
         if_meta = snmp_cache.get_interface(dev_ip, if_index)
+        if user_scope and not interface_allowed_by_scope({
+            "device_id": device_id,
+            "device_name": dev.get("hostname", device_id),
+            "device_ip": dev_ip,
+            "site": dev.get("site", ""),
+            "if_index": if_index,
+            "if_name": if_meta.get("name", ""),
+            "if_alias": if_meta.get("alias", ""),
+        }, user_scope):
+            return {"error": "Forbidden", "points": [], "timeseries": [], "source": "BLOCKED"}
         speed_bps = int(if_meta.get("speed_bps") or 10_000_000_000)
 
         if start_time and end_time:

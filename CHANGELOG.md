@@ -3,6 +3,20 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.12.0] - 2026-12-24
+
+### Added
+- **Local Air-Gapped Authentication, RBAC & Scoped View Limitations (`auth/`, `api/main.py`, `.gitignore`)**:
+  - Added stdlib-only `AuthManager` (`auth/auth_manager.py`) with `PBKDF2-HMAC-SHA256` (`200,000` iterations), constant-time verification, HMAC-SHA256 signed `HttpOnly` session cookies (`aegisflow_session`, 12-hour TTL, optional `Bearer` token), and `password_version` invalidation on password reset/change. Persists accounts locally in gitignored `data/users.json` (`0600` on POSIX).
+  - Bootstraps default `admin` account (`AEGISFLOW_ADMIN_PASSWORD` env var or `Admin@1234`, `must_change_password: true`). Guards against deleting self or demoting/disabling the last active administrator.
+  - Added `auth/scope_sql.py` enforcing server-side read-only view limitations for `user` accounts across **Devices**, **Interfaces** (`name`/`ifAlias`/`device_id:if_index`), **ASNs** (src/dst), **Prefixes** (IPv4 & IPv6 CIDR, falling back to `raw_flows` when narrower than `/24` or `/48`), **Sites/PoPs**, **Upstreams/Services**, **IP Version** (`4`/`6`), **Allowed Portal Tabs**, **Max Historical Window**, and **CSV Export** permissions.
+  - Added FastAPI HTTP auth & RBAC middleware (`auth_rbac_middleware`) + authenticated `/ws/live` WebSocket (broadcasting global `KPI_TICK` only to unrestricted users), `/api/v1/auth/{login,logout,me,change-password}`, and admin-only `/api/v1/admin/users` CRUD + `/api/v1/admin/config` live YAML editor with air-gap RFC 1918 / loopback webhook validation.
+  - Wired `user_scope`, clamped time windows, and per-user TTL cache isolation into `TrafficPatternEngine`, `TopTalkersAnalyzer`, `InterfaceAnalyzer`, `PeeringAnalyzer`, devices, raw flows, subnet history, and upstreams endpoints.
+- **Login Gate & Full Admin Console UI (`ui/index.html`, `ui/js/app.js`, `ui/sw.js`)**:
+  - Added `#auth-login-overlay`, `#header-user-bar` (username, role badge, active scope summary, Change Password modal, Logout), `data-admin-only` & `data-tab-id` UI gating, and global `fetch` wrapper for `401`/`403` handling.
+  - Added **Admin & Access Control** (`#tab-admin`) with **Users & View Scopes** manager (`#modal-user-editor` with live device/interface/tab checkboxes + ASN/prefix/site/upstream inputs) and **System Configuration** editor for server/UDP ports, DuckDB retention, default SNMP community, DDoS/anomaly thresholds, alerting, and simulation.
+  - Bumped static assets to `?v=2.12.0` and PWA cache to `aegisflow-pwa-v2.12.0`.
+
 ## [2.11.0] - 2026-12-24
 
 ### Added & Improved

@@ -58,6 +58,8 @@ data/*.log
 *.pem
 *.key
 *.cert
+data/users.json
+data/users.json.tmp
 *.crt
 secrets.yaml
 

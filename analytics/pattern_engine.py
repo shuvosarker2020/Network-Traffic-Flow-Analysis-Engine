@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional, Tuple
 from storage.engine import BaseStorageEngine
 from analytics.time_utils import utc_cutoff_sql, utc_now_naive
+from auth.scope_sql import build_user_scope_sql, scope_requires_raw_flows
 
 def cidr_to_int_range(cidr_str: str) -> Optional[tuple[int, int]]:
     """Converts an IPv4 CIDR like '10.0.0.0/16' or single IP into (start_int, end_int). Returns None for IPv6."""
@@ -331,6 +332,11 @@ class TrafficPatternEngine:
         if criteria.get("service_name"):
             clauses.append(f"service_name = '{criteria['service_name'].strip().upper()}'")
 
+        # 8. Server-Side RBAC User Scope Limitation
+        scope_sql = build_user_scope_sql(criteria.get("_user_scope"), use_agg=use_agg)
+        if scope_sql:
+            clauses.append(scope_sql)
+
         return " AND ".join(clauses)
 
     def analyze_pattern(self, criteria: Dict[str, Any], minutes: int = 60, lightweight: bool = False) -> Dict[str, Any]:
@@ -345,7 +351,7 @@ class TrafficPatternEngine:
         - Top upstreams and services
         """
         time_clause, duration_sec, interval_sec, start_iso, end_iso = self.parse_time_bounds(criteria, default_minutes=minutes)
-        has_host_filter = any(criteria.get(k) not in (None, "") for k in self.HOST_ONLY_FILTERS)
+        has_host_filter = any(criteria.get(k) not in (None, "") for k in self.HOST_ONLY_FILTERS) or scope_requires_raw_flows(criteria.get("_user_scope"))
         where_agg = self.build_where_clause(criteria, minutes=minutes, use_agg=True)
         use_agg = (not has_host_filter) and self._has_agg_data(where_agg)
         where_clause = where_agg if use_agg else self.build_where_clause(criteria, minutes=minutes, use_agg=False)
@@ -1171,7 +1177,7 @@ class TrafficPatternEngine:
         max_nodes = max(20, min(200, int(criteria.get("max_nodes") or (100 if min_prefix_mbps == 0 else 60))))
         dst_f = str(criteria.get("dst_prefix") or criteria.get("dst_ip") or "").strip()
         is_host_mask = (req_mask == 32 or (dst_f and ("/32" in dst_f or "/128" in dst_f or "/" not in dst_f)))
-        has_host_filter = any(criteria.get(k) not in (None, "") for k in self.HOST_ONLY_FILTERS)
+        has_host_filter = any(criteria.get(k) not in (None, "") for k in self.HOST_ONLY_FILTERS) or scope_requires_raw_flows(criteria.get("_user_scope"))
         where_agg = self.build_where_clause(criteria, minutes=minutes, use_agg=True)
         use_agg = (not is_host_mask) and (not has_host_filter) and self._has_agg_data(where_agg)
         where_clause = where_agg if use_agg else self.build_where_clause(criteria, minutes=minutes, use_agg=False)
@@ -1954,7 +1960,7 @@ class TrafficPatternEngine:
             "combined_sources": combined_sources_payload,
         }
 
-    def get_multi_parameter_flows(self, group_by: str = "IP_TO_IP", minutes: int = 60, limit: int = 50, start_time: str = None, end_time: str = None) -> Dict[str, Any]:
+    def get_multi_parameter_flows(self, group_by: str = "IP_TO_IP", minutes: int = 60, limit: int = 50, start_time: str = None, end_time: str = None, user_scope: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """
         Carrier-Scale (>1,000 Gbps) Multi-Parameter Flow Analysis.
         Maps real-time flow traffic against Upstream Providers and Services across:
@@ -1970,6 +1976,8 @@ class TrafficPatternEngine:
         if end_time:
             crit["end_time"] = end_time
         time_clause, duration_sec, _, start_iso, end_iso = self.parse_time_bounds(crit, default_minutes=minutes)
+        scope_sql = build_user_scope_sql(user_scope, use_agg=False)
+        where_mp = f"{time_clause} AND {scope_sql}" if scope_sql else time_clause
         duration_sec = max(1, duration_sec)
         mode = group_by.upper()
 
@@ -1986,7 +1994,7 @@ class TrafficPatternEngine:
                 ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000000.0), 3) AS gbps,
                 COUNT(*) AS flow_count
             FROM raw_flows
-            WHERE {time_clause}
+            WHERE {where_mp}
             GROUP BY source_entity, destination_entity, upstream_provider, service_name
             ORDER BY bytes DESC
             LIMIT {limit};
@@ -2004,7 +2012,7 @@ class TrafficPatternEngine:
                 ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000000.0), 3) AS gbps,
                 COUNT(*) AS flow_count
             FROM raw_flows
-            WHERE {time_clause}
+            WHERE {where_mp}
             GROUP BY device_name, dst_ip, upstream_provider, service_name
             ORDER BY bytes DESC
             LIMIT {limit};
@@ -2022,7 +2030,7 @@ class TrafficPatternEngine:
                 ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000000.0), 3) AS gbps,
                 COUNT(*) AS flow_count
             FROM raw_flows
-            WHERE {time_clause}
+            WHERE {where_mp}
             GROUP BY src_as, src_as_name, dst_as, dst_as_name, upstream_provider, service_name
             ORDER BY bytes DESC
             LIMIT {limit};
@@ -2040,7 +2048,7 @@ class TrafficPatternEngine:
                 ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000000.0), 3) AS gbps,
                 COUNT(*) AS flow_count
             FROM raw_flows
-            WHERE {time_clause}
+            WHERE {where_mp}
             GROUP BY upstream_provider, service_name
             ORDER BY bytes DESC
             LIMIT {limit};
@@ -2059,7 +2067,7 @@ class TrafficPatternEngine:
                 ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000000.0), 3) AS gbps,
                 COUNT(*) AS flow_count
             FROM raw_flows
-            WHERE {time_clause}
+            WHERE {where_mp}
             GROUP BY src_ip, dst_ip, upstream_provider, service_name
             ORDER BY bytes DESC
             LIMIT {limit};
@@ -2089,6 +2097,7 @@ class TrafficPatternEngine:
         end_time: Optional[str] = None,
         device_name: Optional[str] = None,
         in_if_name: Optional[str] = None,
+        user_scope: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Returns historical bandwidth utilization timeseries and top sources/interfaces for a destination subnet."""
         subnet = str(subnet or "").strip()
@@ -2101,6 +2110,8 @@ class TrafficPatternEngine:
             criteria["device_name"] = device_name
         if in_if_name:
             criteria["in_if_name"] = in_if_name
+        if user_scope:
+            criteria["_user_scope"] = user_scope
 
         _, duration_sec, bucket_sec, start_iso, end_iso = self.parse_time_bounds(criteria, default_minutes=minutes)
         base_where_agg = self.build_where_clause(criteria, minutes=minutes, use_agg=True)
@@ -2112,7 +2123,7 @@ class TrafficPatternEngine:
         except Exception:
             net = None
 
-        if net is not None:
+        if net is not None and not scope_requires_raw_flows(user_scope):
             agg_clause = ""
             if net.version == 4 and net.prefixlen <= 24:
                 if net.prefixlen == 24:

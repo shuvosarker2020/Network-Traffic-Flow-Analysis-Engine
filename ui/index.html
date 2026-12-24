@@ -52,6 +52,37 @@
 </head>
 <body class="text-slate-100 min-h-screen flex flex-col">
 
+  <!-- ================= LOGIN GATE OVERLAY ================= -->
+  <div id="auth-login-overlay" class="fixed inset-0 z-[100] bg-slate-950/95 backdrop-blur-md flex items-center justify-center p-4">
+    <div class="glass-card max-w-md w-full rounded-2xl border border-cyan-500/30 p-8 shadow-2xl space-y-6">
+      <div class="text-center space-y-2">
+        <div class="w-12 h-12 mx-auto rounded-xl bg-gradient-to-tr from-cyan-500 to-blue-600 flex items-center justify-center shadow-lg shadow-cyan-500/25">
+          <i class="fa-solid fa-shield-halved text-white text-2xl"></i>
+        </div>
+        <h1 class="text-2xl font-bold tracking-tight bg-gradient-to-r from-cyan-400 via-sky-300 to-blue-400 bg-clip-text text-transparent">AegisFlow Portal</h1>
+        <p class="text-xs text-slate-400">Carrier-Grade Flow Intelligence · Sign in with your Admin or User account</p>
+      </div>
+      <div id="login-error-box" class="hidden px-3 py-2 rounded-lg bg-rose-950/70 border border-rose-500/40 text-rose-300 text-xs font-medium"></div>
+      <form onsubmit="submitLogin(event)" class="space-y-4 text-xs">
+        <div>
+          <label for="login-username" class="block text-slate-300 font-semibold mb-1">Username</label>
+          <input type="text" id="login-username" autocomplete="username" required placeholder="e.g. admin" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3.5 py-2.5 text-slate-100 outline-none focus:border-cyan-500 font-mono">
+        </div>
+        <div>
+          <label for="login-password" class="block text-slate-300 font-semibold mb-1">Password</label>
+          <input type="password" id="login-password" autocomplete="current-password" required placeholder="••••••••" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3.5 py-2.5 text-slate-100 outline-none focus:border-cyan-500 font-mono">
+        </div>
+        <button id="btn-login-submit" type="submit" class="w-full py-2.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-sm shadow-lg shadow-cyan-600/25 transition flex items-center justify-center space-x-2">
+          <i class="fa-solid fa-right-to-bracket"></i>
+          <span>Sign In</span>
+        </button>
+      </form>
+      <div class="text-center text-[11px] text-slate-500 border-t border-slate-800/80 pt-3">
+        Air-Gapped Local Authentication · PBKDF2-HMAC-SHA256
+      </div>
+    </div>
+  </div>
+
   <!-- Top Navigation Header -->
   <header class="glass-card sticky top-0 z-50 px-6 py-3 border-b border-slate-800 flex items-center justify-between">
     <div class="flex items-center space-x-3">
@@ -78,12 +109,12 @@
     </div>
 
     <!-- Live Action Buttons -->
-    <div class="flex items-center space-x-3">
-      <button onclick="openAttackConsoleModal()" id="btn-header-attack" class="px-3 py-1.5 rounded-lg bg-red-600/20 hover:bg-red-600/30 text-red-400 border border-red-500/30 text-xs font-semibold flex items-center space-x-1.5 transition">
+    <div class="flex items-center space-x-2.5">
+      <button onclick="openAttackConsoleModal()" id="btn-header-attack" data-admin-only="true" class="px-3 py-1.5 rounded-lg bg-red-600/20 hover:bg-red-600/30 text-red-400 border border-red-500/30 text-xs font-semibold flex items-center space-x-1.5 transition">
         <i class="fa-solid fa-shield-virus"></i>
         <span>Inject Test Attack</span>
       </button>
-      <button onclick="stopSimulatedAttack()" id="btn-header-stop-attack" class="hidden px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold flex items-center space-x-1.5 shadow-lg shadow-red-600/30 animate-pulse transition">
+      <button onclick="stopSimulatedAttack()" id="btn-header-stop-attack" data-admin-only="true" class="hidden px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold flex items-center space-x-1.5 shadow-lg shadow-red-600/30 animate-pulse transition">
         <i class="fa-solid fa-circle-stop"></i>
         <span>Stop Attack</span>
       </button>
@@ -92,7 +123,7 @@
         <span>Alerts</span>
         <span id="badge-notification-count" class="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-cyan-500/20 text-cyan-400 border border-cyan-500/30">0</span>
       </button>
-      <button onclick="openClearDataModal()" class="px-3 py-1.5 rounded-lg bg-rose-950/50 hover:bg-rose-900/70 text-rose-300 border border-rose-700/40 text-xs font-semibold flex items-center space-x-1.5 transition" title="Clear Historical & Sample Data">
+      <button onclick="openClearDataModal()" id="btn-header-clear-data" data-admin-only="true" class="px-3 py-1.5 rounded-lg bg-rose-950/50 hover:bg-rose-900/70 text-rose-300 border border-rose-700/40 text-xs font-semibold flex items-center space-x-1.5 transition" title="Clear Historical & Sample Data">
         <i class="fa-solid fa-trash-can text-rose-400"></i>
         <span>Clear Data</span>
       </button>
@@ -101,8 +132,24 @@
         <span>Refresh</span>
       </button>
       <div id="query-status-pill" class="hidden px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono flex items-center space-x-1.5"></div>
-      <div class="px-2.5 py-1 rounded bg-slate-900 border border-slate-800 text-xs font-mono text-cyan-400">
+      <div class="hidden xl:block px-2.5 py-1 rounded bg-slate-900 border border-slate-800 text-xs font-mono text-cyan-400">
         <span id="live-clock">--:--:-- UTC</span>
+      </div>
+      <!-- Authenticated User Bar -->
+      <div id="header-user-bar" class="hidden flex items-center space-x-2 pl-2 border-l border-slate-800 text-xs">
+        <span id="header-scope-badge" class="hidden px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-semibold">Scoped</span>
+        <div class="flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700">
+          <i class="fa-solid fa-circle-user text-cyan-400"></i>
+          <span id="header-username" class="font-mono font-bold text-slate-200">--</span>
+          <span id="header-role-badge" class="px-1.5 py-0.2 rounded text-[9px] font-bold uppercase bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">USER</span>
+        </div>
+        <button onclick="openChangePasswordModal()" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition" title="Change Password">
+          <i class="fa-solid fa-key text-amber-400"></i>
+        </button>
+        <button onclick="logoutUser()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/70 text-slate-300 hover:text-rose-200 border border-slate-700 text-xs font-semibold transition flex items-center space-x-1" title="Sign Out">
+          <i class="fa-solid fa-right-from-bracket"></i>
+          <span class="hidden sm:inline">Logout</span>
+        </button>
       </div>
     </div>
   </header>
@@ -116,75 +163,81 @@
         <button onclick="toggleMobileSidebar()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark text-lg"></i></button>
       </div>
       <div class="text-[11px] font-semibold tracking-wider text-slate-400 uppercase px-3 mb-2">Observability & Flow</div>
-      <button onclick="switchTab('overview')" id="nav-overview" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-white bg-cyan-600/20 border border-cyan-500/30">
+      <button onclick="switchTab('overview')" id="nav-overview" data-tab-id="overview" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-white bg-cyan-600/20 border border-cyan-500/30">
         <i class="fa-solid fa-chart-line text-cyan-400 w-5"></i>
         <span>NOC Overview</span>
       </button>
-      <button onclick="switchTab('upstreams')" id="nav-upstreams" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
+      <button onclick="switchTab('upstreams')" id="nav-upstreams" data-tab-id="upstreams" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
         <i class="fa-solid fa-arrows-split-up-and-left text-cyan-400 w-5"></i>
         <div class="flex items-center justify-between w-full">
           <span>Upstream & IIG Shift</span>
           <span id="badge-congested-iig" class="hidden px-1.5 py-0.2 rounded text-[10px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/30">!</span>
         </div>
       </button>
-      <button onclick="switchTab('pattern')" id="nav-pattern" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
+      <button onclick="switchTab('pattern')" id="nav-pattern" data-tab-id="pattern" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
         <i class="fa-solid fa-filter-circle-dollar text-cyan-400 w-5"></i>
         <span>Traffic Pattern Studio</span>
       </button>
-      <button onclick="jumpToCdnSankey()" id="nav-cdn-sankey" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
+      <button onclick="jumpToCdnSankey()" id="nav-cdn-sankey" data-tab-id="pattern" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
         <i class="fa-solid fa-water text-cyan-400 w-5"></i>
         <span>CDN Flow (Sankey)</span>
       </button>
-      <button onclick="switchTab('top-talkers')" id="nav-top-talkers" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
+      <button onclick="switchTab('top-talkers')" id="nav-top-talkers" data-tab-id="top-talkers" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
         <i class="fa-solid fa-bolt text-amber-400 w-5"></i>
         <span>Top Talkers & Apps</span>
       </button>
-      <button onclick="switchTab('peering')" id="nav-peering" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
+      <button onclick="switchTab('peering')" id="nav-peering" data-tab-id="peering" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
         <i class="fa-solid fa-diagram-project text-purple-400 w-5"></i>
         <span>BGP & Peering Matrix</span>
       </button>
-      <button onclick="switchTab('interfaces')" id="nav-interfaces" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
+      <button onclick="switchTab('interfaces')" id="nav-interfaces" data-tab-id="interfaces" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
         <i class="fa-solid fa-ethernet text-blue-400 w-5"></i>
         <span>Interface Utilization</span>
       </button>
-      <button onclick="switchTab('geomap')" id="nav-geomap" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
+      <button onclick="switchTab('geomap')" id="nav-geomap" data-tab-id="geomap" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
         <i class="fa-solid fa-earth-americas text-emerald-400 w-5"></i>
         <span>Geographic Flow Map</span>
       </button>
 
       <div class="text-[11px] font-semibold tracking-wider text-slate-400 uppercase px-3 mt-5 mb-2">Security & Intelligence</div>
-      <button onclick="switchTab('security')" id="nav-security" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
+      <button onclick="switchTab('security')" id="nav-security" data-tab-id="security" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
         <i class="fa-solid fa-shield-halved text-red-400 w-5"></i>
         <div class="flex items-center justify-between w-full">
           <span>DDoS & Anomalies</span>
           <span id="badge-active-attacks" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-red-500/20 text-red-400 border border-red-500/30">0</span>
         </div>
       </button>
-      <button onclick="switchTab('qos')" id="nav-qos" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
+      <button onclick="switchTab('qos')" id="nav-qos" data-tab-id="qos" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
         <i class="fa-solid fa-sliders text-indigo-400 w-5"></i>
         <span>QoS / CBQoS Tagging</span>
       </button>
 
       <div class="text-[11px] font-semibold tracking-wider text-slate-400 uppercase px-3 mt-5 mb-2">Planning & Assets</div>
-      <button onclick="switchTab('reports')" id="nav-reports" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
+      <button onclick="switchTab('reports')" id="nav-reports" data-tab-id="reports" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
         <i class="fa-solid fa-envelope-open-text text-emerald-400 w-5"></i>
         <span>Reports & Notifications</span>
       </button>
-      <button onclick="switchTab('capacity')" id="nav-capacity" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
+      <button onclick="switchTab('capacity')" id="nav-capacity" data-tab-id="capacity" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
         <i class="fa-solid fa-arrow-trend-up text-pink-400 w-5"></i>
         <span>Capacity Forecasting</span>
       </button>
-      <button onclick="switchTab('billing')" id="nav-billing" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
+      <button onclick="switchTab('billing')" id="nav-billing" data-tab-id="billing" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
         <i class="fa-solid fa-file-invoice-dollar text-emerald-400 w-5"></i>
         <span>95th Burstable Billing</span>
       </button>
-      <button onclick="switchTab('devices')" id="nav-devices" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
+      <button onclick="switchTab('devices')" id="nav-devices" data-tab-id="devices" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
         <i class="fa-solid fa-server text-teal-400 w-5"></i>
         <span>Device Inventory (1000+)</span>
       </button>
-      <button onclick="switchTab('explorer')" id="nav-explorer" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
+      <button onclick="switchTab('explorer')" id="nav-explorer" data-tab-id="explorer" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
         <i class="fa-solid fa-database text-cyan-400 w-5"></i>
         <span>Raw Flow Explorer</span>
+      </button>
+
+      <div data-admin-only="true" class="text-[11px] font-semibold tracking-wider text-amber-400/90 uppercase px-3 mt-5 mb-2">Administration</div>
+      <button onclick="switchTab('admin')" id="nav-admin" data-admin-only="true" data-tab-id="admin" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
+        <i class="fa-solid fa-user-shield text-amber-400 w-5"></i>
+        <span>Admin &amp; Access Control</span>
       </button>
     </aside>
 
@@ -1808,6 +1861,135 @@
         </div>
       </section>
 
+      <!-- ================= TAB: ADMIN & ACCESS CONTROL ================= -->
+      <section id="tab-admin" class="tab-pane hidden space-y-6">
+        <div class="glass-card p-5 rounded-xl border-l-4 border-l-amber-500">
+          <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div>
+              <h2 class="text-base font-bold text-white flex items-center space-x-2">
+                <i class="fa-solid fa-user-shield text-amber-400"></i>
+                <span>Administration &amp; Role-Based Access Control (RBAC)</span>
+              </h2>
+              <p class="text-xs text-slate-400 mt-0.5">Manage Admin/User accounts, enforce device/interface/ASN/prefix view limitations, and configure AegisFlow server settings.</p>
+            </div>
+            <div class="flex items-center space-x-2 bg-slate-900/90 p-1 rounded-xl border border-slate-800 text-xs">
+              <button id="btn-admin-sub-users" onclick="switchAdminSubtab('users')" class="px-3.5 py-1.5 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold transition">Users &amp; View Scopes</button>
+              <button id="btn-admin-sub-config" onclick="switchAdminSubtab('config')" class="px-3.5 py-1.5 rounded-lg text-slate-400 hover:text-white font-medium transition">System Configuration</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- PANEL 1: USERS & VIEW SCOPES -->
+        <div id="admin-panel-users" class="glass-card p-5 rounded-xl space-y-4">
+          <div class="flex items-center justify-between">
+            <div>
+              <h3 class="text-sm font-bold text-white">Portal Users &amp; View Limitations</h3>
+              <p class="text-xs text-slate-400">Admins have unrestricted visibility &amp; full configuration control. Users are strictly read-only and restricted server-side.</p>
+            </div>
+            <div class="flex items-center space-x-2">
+              <button onclick="loadAdminUsers()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-semibold">
+                <i class="fa-solid fa-rotate text-cyan-400 mr-1"></i>Refresh
+              </button>
+              <button onclick="openUserEditorModal(null)" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center space-x-1.5 shadow-lg shadow-emerald-600/20">
+                <i class="fa-solid fa-user-plus"></i>
+                <span>Create User</span>
+              </button>
+            </div>
+          </div>
+          <div class="overflow-x-auto rounded-xl border border-slate-800">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-slate-900">
+                <tr class="text-slate-400 border-b border-slate-800">
+                  <th class="py-2.5 px-3">Username</th>
+                  <th class="py-2.5 px-3">Full Name</th>
+                  <th class="py-2.5 px-3">Role</th>
+                  <th class="py-2.5 px-3">View Limitations / Scope</th>
+                  <th class="py-2.5 px-3">Status</th>
+                  <th class="py-2.5 px-3">Last Login</th>
+                  <th class="py-2.5 px-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="admin-users-tbody" class="divide-y divide-slate-800/60 font-mono">
+                <tr><td colspan="7" class="py-6 text-center text-slate-500">Loading users...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- PANEL 2: SYSTEM CONFIGURATION -->
+        <div id="admin-panel-config" class="hidden glass-card p-5 rounded-xl space-y-5 text-xs">
+          <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+            <div>
+              <h3 class="text-sm font-bold text-white">System &amp; Collector Configuration (<span class="font-mono text-cyan-400">config/config.yaml</span>)</h3>
+              <p class="text-xs text-slate-400">Threshold, SNMP, and simulation settings apply live. Server/UDP port changes require service restart.</p>
+            </div>
+            <button onclick="saveAdminConfig()" class="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold flex items-center space-x-1.5 shadow-lg shadow-cyan-600/20">
+              <i class="fa-solid fa-floppy-disk"></i>
+              <span>Save Configuration</span>
+            </button>
+          </div>
+          <div id="admin-config-notice" class="hidden px-3 py-2 rounded-lg bg-amber-950/60 border border-amber-500/40 text-amber-300 text-xs"></div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <!-- Server & Listeners -->
+            <div class="bg-slate-900/60 p-4 rounded-xl border border-slate-800 space-y-3">
+              <h4 class="font-bold text-cyan-300 uppercase tracking-wider text-[11px]">Server &amp; UDP Collectors</h4>
+              <div class="grid grid-cols-2 gap-3">
+                <div><label class="block text-slate-400 mb-1">Bind Host (RFC1918 / 127.0.0.1)</label><input id="cfg-server-host" type="text" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"></div>
+                <div><label class="block text-slate-400 mb-1">Web/API Port</label><input id="cfg-server-port" type="number" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"></div>
+                <div><label class="block text-slate-400 mb-1">NetFlow v5 UDP Port</label><input id="cfg-port-nf5" type="number" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"></div>
+                <div><label class="block text-slate-400 mb-1">NetFlow v9 UDP Port</label><input id="cfg-port-nf9" type="number" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"></div>
+                <div><label class="block text-slate-400 mb-1">IPFIX UDP Port</label><input id="cfg-port-ipfix" type="number" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"></div>
+                <div><label class="block text-slate-400 mb-1">sFlow v5 UDP Port</label><input id="cfg-port-sflow" type="number" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"></div>
+              </div>
+            </div>
+
+            <!-- Storage & Retention -->
+            <div class="bg-slate-900/60 p-4 rounded-xl border border-slate-800 space-y-3">
+              <h4 class="font-bold text-emerald-300 uppercase tracking-wider text-[11px]">DuckDB Storage &amp; Retention</h4>
+              <div class="grid grid-cols-2 gap-3">
+                <div><label class="block text-slate-400 mb-1">DuckDB Threads</label><input id="cfg-db-threads" type="number" min="1" max="64" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"></div>
+                <div><label class="block text-slate-400 mb-1">Batch Size</label><input id="cfg-batch-size" type="number" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"></div>
+                <div><label class="block text-slate-400 mb-1">Raw Retention (Hours)</label><input id="cfg-raw-hours" type="number" min="1" max="168" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"></div>
+                <div><label class="block text-slate-400 mb-1">Rollup Retention (Days)</label><input id="cfg-agg-days" type="number" min="1" max="3650" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"></div>
+              </div>
+              <div>
+                <label class="block text-slate-400 mb-1">Default SNMPv2c RO Community (Auto-Discovered Routers)</label>
+                <input id="cfg-snmp-comm" type="text" placeholder="Leave blank to configure per device" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200">
+              </div>
+            </div>
+
+            <!-- Security & DDoS Thresholds -->
+            <div class="bg-slate-900/60 p-4 rounded-xl border border-slate-800 space-y-3">
+              <h4 class="font-bold text-rose-300 uppercase tracking-wider text-[11px]">Security &amp; DDoS Thresholds</h4>
+              <div class="grid grid-cols-2 gap-3">
+                <div><label class="block text-slate-400 mb-1">Volumetric Threshold (Mbps)</label><input id="cfg-ddos-mbps" type="number" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"></div>
+                <div><label class="block text-slate-400 mb-1">SYN Flood Ratio (0-1)</label><input id="cfg-ddos-syn" type="number" step="0.05" min="0.1" max="1" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"></div>
+                <div><label class="block text-slate-400 mb-1">UDP Flood (PPS)</label><input id="cfg-ddos-udp" type="number" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"></div>
+                <div><label class="block text-slate-400 mb-1">DNS Amplification (PPS)</label><input id="cfg-ddos-dns" type="number" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"></div>
+                <div><label class="block text-slate-400 mb-1">ICMP Flood (PPS)</label><input id="cfg-ddos-icmp" type="number" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"></div>
+                <div><label class="block text-slate-400 mb-1">Anomaly Z-Score</label><input id="cfg-anom-z" type="number" step="0.1" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"></div>
+              </div>
+            </div>
+
+            <!-- Alerting & Simulation -->
+            <div class="bg-slate-900/60 p-4 rounded-xl border border-slate-800 space-y-3">
+              <h4 class="font-bold text-amber-300 uppercase tracking-wider text-[11px]">Alerting (Air-Gap Enforced) &amp; Simulation</h4>
+              <div>
+                <label class="block text-slate-400 mb-1">Internal Webhook URL (127.0.0.1 / RFC1918 only)</label>
+                <input id="cfg-webhook-url" type="text" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200">
+              </div>
+              <div class="grid grid-cols-2 gap-2 pt-1">
+                <label class="flex items-center space-x-2 text-slate-300"><input id="cfg-email-notif" type="checkbox" class="rounded bg-slate-800 border-slate-600"><span>Email Notifications</span></label>
+                <label class="flex items-center space-x-2 text-slate-300"><input id="cfg-slack-notif" type="checkbox" class="rounded bg-slate-800 border-slate-600"><span>Slack Webhook</span></label>
+                <label class="flex items-center space-x-2 text-slate-300"><input id="cfg-sim-seed" type="checkbox" class="rounded bg-slate-800 border-slate-600"><span>Seed on Empty DB</span></label>
+                <label class="flex items-center space-x-2 text-slate-300"><input id="cfg-sim-ticker" type="checkbox" class="rounded bg-slate-800 border-slate-600"><span>Live Ticker Sim</span></label>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
     </main>
   </div>
 
@@ -2610,6 +2792,140 @@ interface 100GE1/0/1
     </div>
   </div>
 
+  <!-- ================= MODAL: CREATE / EDIT USER & VIEW LIMITATIONS ================= -->
+  <div id="modal-user-editor" class="fixed inset-0 z-50 hidden bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass-card border border-amber-500/40 rounded-2xl max-w-3xl w-full p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto text-xs">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 id="user-editor-title" class="text-base font-bold text-white flex items-center space-x-2">
+          <i class="fa-solid fa-user-gear text-amber-400"></i>
+          <span>Create User</span>
+        </h3>
+        <button onclick="closeUserEditorModal()" class="text-slate-400 hover:text-white text-lg">&times;</button>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label class="block text-slate-400 font-semibold mb-1">Username</label>
+          <input id="ue-username" type="text" placeholder="e.g. noc_viewer" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-1.5 font-mono text-slate-100 outline-none focus:border-cyan-500">
+        </div>
+        <div>
+          <label class="block text-slate-400 font-semibold mb-1">Full Name</label>
+          <input id="ue-fullname" type="text" placeholder="e.g. NOC Shift Operator" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-1.5 text-slate-100 outline-none focus:border-cyan-500">
+        </div>
+        <div>
+          <label class="block text-slate-400 font-semibold mb-1">Role</label>
+          <select id="ue-role" onchange="toggleUserScopeSection()" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-1.5 text-slate-100 outline-none focus:border-cyan-500">
+            <option value="user" selected>User (Read-Only, Scoped View)</option>
+            <option value="admin">Admin (Full Access &amp; Configuration)</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-slate-400 font-semibold mb-1">Password <span id="ue-pw-hint" class="text-slate-500 font-normal">(min 6 chars)</span></label>
+          <input id="ue-password" type="password" placeholder="Enter password" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-1.5 font-mono text-slate-100 outline-none focus:border-cyan-500">
+        </div>
+        <label class="flex items-center space-x-2 text-slate-300 col-span-full">
+          <input id="ue-active" type="checkbox" checked class="rounded bg-slate-800 border-slate-600">
+          <span>Account Enabled (Active)</span>
+        </label>
+      </div>
+
+      <!-- View Limitations Panel (shown for User role) -->
+      <div id="ue-scope-panel" class="space-y-3 border-t border-slate-800 pt-4">
+        <div class="text-amber-300 font-bold flex items-center space-x-2">
+          <i class="fa-solid fa-filter"></i>
+          <span>User View Limitations (Leave blank to allow all in that category)</span>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-slate-400 font-semibold mb-1">Allowed Devices (Checkboxes + Custom)</label>
+            <div id="ue-devices-checks" class="max-h-28 overflow-y-auto bg-slate-950/70 border border-slate-800 rounded p-2 space-y-1 mb-1"></div>
+            <input id="ue-devices-text" type="text" placeholder="Extra IDs/hostnames, comma-separated" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 font-mono text-slate-200">
+          </div>
+          <div>
+            <label class="block text-slate-400 font-semibold mb-1">Allowed Interfaces (Names / ifAlias / dev:ifIndex)</label>
+            <div id="ue-ifaces-checks" class="max-h-28 overflow-y-auto bg-slate-950/70 border border-slate-800 rounded p-2 space-y-1 mb-1"></div>
+            <input id="ue-ifaces-text" type="text" placeholder="e.g. ae10.709, Eth-Trunk42.1650, BSCCL" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 font-mono text-slate-200">
+          </div>
+          <div>
+            <label class="block text-slate-400 font-semibold mb-1">Allowed ASNs (Source or Destination)</label>
+            <input id="ue-asns" type="text" placeholder="e.g. 15169, 13335, 32934" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200">
+          </div>
+          <div>
+            <label class="block text-slate-400 font-semibold mb-1">Allowed Prefixes / Subnets (IPv4 &amp; IPv6 CIDR)</label>
+            <input id="ue-prefixes" type="text" placeholder="e.g. 27.147.200.0/24, 2400:c980::/32" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200">
+          </div>
+          <div>
+            <label class="block text-slate-400 font-semibold mb-1">Allowed Sites / PoPs</label>
+            <input id="ue-sites" type="text" placeholder="e.g. COLOASIA, DHK" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200">
+          </div>
+          <div>
+            <label class="block text-slate-400 font-semibold mb-1">Allowed Upstreams / Services</label>
+            <input id="ue-upstreams" type="text" placeholder="e.g. Tata, BSCCL, IPT, PNI" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200">
+          </div>
+          <div>
+            <label class="block text-slate-400 font-semibold mb-1">Allowed IP Version</label>
+            <select id="ue-ip-version" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200">
+              <option value="">All (IPv4 + IPv6)</option>
+              <option value="4">IPv4 Only</option>
+              <option value="6">IPv6 Only</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-slate-400 font-semibold mb-1">Max Historical Window (Minutes, 0 = Unlimited)</label>
+            <select id="ue-max-window" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200">
+              <option value="0">Unlimited</option>
+              <option value="15">15 Minutes</option>
+              <option value="60">1 Hour</option>
+              <option value="360">6 Hours</option>
+              <option value="1440">24 Hours</option>
+              <option value="10080">7 Days</option>
+            </select>
+          </div>
+        </div>
+
+        <label class="flex items-center space-x-2 text-slate-300 pt-1">
+          <input id="ue-can-export" type="checkbox" checked class="rounded bg-slate-800 border-slate-600">
+          <span>Allow CSV &amp; Report Exports</span>
+        </label>
+
+        <div>
+          <label class="block text-slate-400 font-semibold mb-1">Allowed Portal Tabs (Unchecked all = Allow all standard viewer tabs)</label>
+          <div id="ue-tabs-checks" class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-slate-950/70 border border-slate-800 rounded p-2.5"></div>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-end space-x-2 pt-2 border-t border-slate-800">
+        <button onclick="closeUserEditorModal()" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold">Cancel</button>
+        <button onclick="saveUserAccount()" class="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold flex items-center space-x-1.5">
+          <i class="fa-solid fa-check"></i>
+          <span>Save User</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL: CHANGE OWN PASSWORD ================= -->
+  <div id="modal-change-password" class="fixed inset-0 z-50 hidden bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass-card border border-cyan-500/40 rounded-2xl max-w-sm w-full p-6 space-y-4 shadow-2xl text-xs">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="text-sm font-bold text-white flex items-center space-x-2">
+          <i class="fa-solid fa-key text-amber-400"></i>
+          <span>Change Password</span>
+        </h3>
+        <button onclick="closeChangePasswordModal()" class="text-slate-400 hover:text-white text-lg">&times;</button>
+      </div>
+      <div class="space-y-3">
+        <div><label class="block text-slate-400 mb-1">Current Password</label><input id="cp-current" type="password" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-2 font-mono text-slate-100"></div>
+        <div><label class="block text-slate-400 mb-1">New Password (min 6 chars)</label><input id="cp-new" type="password" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-2 font-mono text-slate-100"></div>
+        <div><label class="block text-slate-400 mb-1">Confirm New Password</label><input id="cp-confirm" type="password" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-2 font-mono text-slate-100"></div>
+      </div>
+      <div class="flex items-center justify-end space-x-2 pt-2">
+        <button onclick="closeChangePasswordModal()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold">Cancel</button>
+        <button onclick="submitChangePassword()" class="px-4 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold">Update Password</button>
+      </div>
+    </div>
+  </div>
+
   <!-- ================= CLEAR HISTORICAL DATA MODAL ================= -->
   <div id="clear-data-modal" class="fixed inset-0 z-50 hidden bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="glass-card border border-rose-500/40 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
@@ -2675,7 +2991,7 @@ interface 100GE1/0/1
   <div id="toast-container" class="fixed bottom-5 right-5 z-50 space-y-2"></div>
 
   <!-- Scripts -->
-  <script src="/static/js/charts.js?v=2.11.0"></script>
-  <script src="/static/js/app.js?v=2.11.0"></script>
+  <script src="/static/js/charts.js?v=2.12.0"></script>
+  <script src="/static/js/app.js?v=2.12.0"></script>
 </body>
 </html>

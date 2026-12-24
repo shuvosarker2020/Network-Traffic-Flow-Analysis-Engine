@@ -30,6 +30,14 @@ from analytics.capacity_planner import CapacityPlanner
 from analytics.billing_engine import BillingEngine
 from analytics.pattern_engine import TrafficPatternEngine
 from analytics.upstream_manager import upstream_manager
+from auth import (
+    ALL_USER_TABS,
+    auth_manager,
+    build_user_scope_sql,
+    clamp_minutes_for_user,
+    device_allowed_by_scope,
+    tab_allowed_for_user,
+)
 from reports import ReportManager, ReportScheduler, notifier
 from simulation.flow_generator import seed_initial_telemetry, generate_random_flow_records
 from simulation.attack_simulator import inject_attacks_into_storage, attack_controller
@@ -61,15 +69,17 @@ pattern_engine = TrafficPatternEngine(storage)
 report_manager = ReportManager(pattern_engine)
 report_scheduler = ReportScheduler(report_manager)
 
-# Active WebSocket connections
-connected_websockets = set()
+# Active WebSocket connections mapped to authenticated user dict
+connected_websockets: dict = {}
 
-async def broadcast_ws(message: dict):
-    for ws in list(connected_websockets):
+async def broadcast_ws(message: dict, unrestricted_only: bool = False):
+    for ws, ws_user in list(connected_websockets.items()):
+        if unrestricted_only and not auth_manager.is_unrestricted(ws_user):
+            continue
         try:
             await ws.send_json(message)
         except Exception:
-            connected_websockets.discard(ws)
+            connected_websockets.pop(ws, None)
 
 _ingest_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ingest")
 
@@ -132,10 +142,10 @@ async def live_traffic_ticker():
                 live_batch = await loop.run_in_executor(None, generate_random_flow_records, 80)
                 await loop.run_in_executor(None, storage.insert_flows, live_batch)
             
-            # Broadcast live KPI tick only when WebSocket clients are connected
-            if connected_websockets:
-                kpi = await loop.run_in_executor(None, lambda: _ttl_get("overview:15", 10.0, lambda: top_talkers.get_overview_kpis(15)))
-                await broadcast_ws({"type": "KPI_TICK", "data": kpi})
+            # Broadcast live KPI tick only to unrestricted authenticated WebSocket clients
+            if connected_websockets and any(auth_manager.is_unrestricted(u) for u in connected_websockets.values()):
+                kpi = await loop.run_in_executor(None, lambda: _ttl_get("admin:overview:15", 10.0, lambda: top_talkers.get_overview_kpis(15)))
+                await broadcast_ws({"type": "KPI_TICK", "data": kpi}, unrestricted_only=True)
         except asyncio.CancelledError:
             break
         except Exception as e:
@@ -279,6 +289,309 @@ def _ttl_clear():
     _pattern_options_cache["data"] = None
     _pattern_options_cache["ts"] = 0.0
 
+# ---------------- AUTH & RBAC HELPERS + MIDDLEWARE ----------------
+import ipaddress as _ipaddress
+import socket as _socket
+from urllib.parse import urlparse as _urlparse
+
+_COOKIE_NAME = "aegisflow_session"
+_PUBLIC_API_PATHS = {
+    "/api/v1/health",
+    "/api/v1/auth/login",
+    "/api/v1/auth/logout",
+    "/api/v1/auth/me",
+    "/api/v1/alerts/mock-webhook",
+}
+_TAB_PREFIX_MAP = [
+    ("/api/v1/raw-flows", "explorer"),
+    ("/api/v1/billing", "billing"),
+    ("/api/v1/capacity", "capacity"),
+    ("/api/v1/qos", "qos"),
+    ("/api/v1/security", "security"),
+    ("/api/v1/geomap", "geomap"),
+    ("/api/v1/peering", "peering"),
+    ("/api/v1/reports", "reports"),
+]
+
+def _extract_token(request: Request) -> str:
+    cookie_tok = request.cookies.get(_COOKIE_NAME)
+    if cookie_tok:
+        return cookie_tok
+    auth_hdr = request.headers.get("Authorization") or ""
+    if auth_hdr.lower().startswith("bearer "):
+        return auth_hdr[7:].strip()
+    return ""
+
+def _user_scope_ctx(request: Request):
+    user = getattr(request.state, "user", None)
+    if not user or auth_manager.is_unrestricted(user):
+        return user, None, "admin"
+    return user, user.get("scope"), f"u:{user['username']}"
+
+def _validate_private_webhook(url_str: str) -> tuple:
+    raw = str(url_str or "").strip()
+    if not raw:
+        return True, ""
+    parsed = _urlparse(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False, "Webhook URL must use http:// or https:// with a valid host."
+    host = parsed.hostname.strip().lower()
+    if host in ("localhost", "127.0.0.1", "::1"):
+        return True, ""
+    try:
+        ip_obj = _ipaddress.ip_address(host)
+        if ip_obj.is_private or ip_obj.is_loopback:
+            return True, ""
+        return False, f"Blocked public webhook destination IP '{host}' (Air-Gap Mandate)."
+    except ValueError:
+        try:
+            infos = _socket.getaddrinfo(host, None)
+            for info in infos:
+                resolved = _ipaddress.ip_address(info[4][0])
+                if not (resolved.is_private or resolved.is_loopback):
+                    return False, f"Webhook host '{host}' resolves to public IP '{resolved}' (Air-Gap Mandate)."
+            return True, ""
+        except Exception:
+            return False, f"Could not validate internal webhook host '{host}'."
+
+@app.middleware("http")
+async def auth_rbac_middleware(request: Request, call_next):
+    path = request.url.path
+    method = request.method.upper()
+
+    if method == "OPTIONS" or not path.startswith("/api/v1/") or path in _PUBLIC_API_PATHS:
+        return await call_next(request)
+
+    token = _extract_token(request)
+    user = auth_manager.verify_session_token(token)
+    if not user:
+        return JSONResponse(status_code=401, content={"error": "Authentication required"})
+
+    request.state.user = user
+    is_admin = user.get("role") == "admin"
+
+    if not is_admin:
+        # Admin-only paths and all state-modifying actions
+        is_admin_only = (
+            path.startswith("/api/v1/admin/")
+            or path.startswith("/api/v1/system/")
+            or path.startswith("/api/v1/simulate/")
+            or (path.startswith("/api/v1/devices") and method != "GET")
+            or (path.startswith("/api/v1/upstreams") and method != "GET")
+            or (path.startswith("/api/v1/reports") and method != "GET")
+            or path == "/api/v1/security/mitigate"
+            or path == "/api/v1/notifications/test"
+        )
+        if is_admin_only:
+            return JSONResponse(status_code=403, content={"error": "Administrator privileges required"})
+
+        # CSV / report export gating
+        if "/export" in path and not user.get("scope", {}).get("can_export_csv", True):
+            return JSONResponse(status_code=403, content={"error": "Export permission disabled for this account"})
+
+        # Tab-level endpoint gating
+        for prefix, tab_id in _TAB_PREFIX_MAP:
+            if path.startswith(prefix) and not tab_allowed_for_user(user, tab_id):
+                return JSONResponse(status_code=403, content={"error": f"Access to '{tab_id}' module is restricted"})
+
+    return await call_next(request)
+
+# ---------------- AUTH & ADMIN ENDPOINTS ----------------
+
+@app.post("/api/v1/auth/login")
+async def auth_login(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    res = auth_manager.authenticate(body.get("username", ""), body.get("password", ""))
+    if not res:
+        return JSONResponse(status_code=401, content={"error": "Invalid username or password"})
+    resp = JSONResponse(content={"status": "SUCCESS", "user": res["user"], "token": res["token"]})
+    resp.set_cookie(
+        key=_COOKIE_NAME,
+        value=res["token"],
+        max_age=43200,
+        httponly=True,
+        samesite="lax",
+        path="/",
+    )
+    return resp
+
+@app.post("/api/v1/auth/logout")
+def auth_logout():
+    resp = JSONResponse(content={"status": "SUCCESS"})
+    resp.delete_cookie(key=_COOKIE_NAME, path="/")
+    return resp
+
+@app.get("/api/v1/auth/me")
+def auth_me(request: Request):
+    user = auth_manager.verify_session_token(_extract_token(request))
+    if not user:
+        return {"authenticated": False, "user": None}
+    return {"authenticated": True, "user": user}
+
+@app.post("/api/v1/auth/change-password")
+async def auth_change_password(request: Request):
+    user = getattr(request.state, "user", None)
+    if not user:
+        return JSONResponse(status_code=401, content={"error": "Authentication required"})
+    body = await request.json()
+    try:
+        res = auth_manager.change_own_password(
+            user["username"],
+            body.get("current_password", ""),
+            body.get("new_password", ""),
+        )
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+    resp = JSONResponse(content={"status": "SUCCESS", "user": res["user"], "token": res["token"]})
+    resp.set_cookie(
+        key=_COOKIE_NAME,
+        value=res["token"],
+        max_age=43200,
+        httponly=True,
+        samesite="lax",
+        path="/",
+    )
+    return resp
+
+@app.get("/api/v1/admin/users")
+def admin_list_users():
+    # Supply active device/interface metadata so Admin can check boxes easily
+    devices_meta = [
+        {
+            "device_id": d.get("device_id"),
+            "hostname": d.get("hostname") or d.get("ip"),
+            "ip": d.get("ip"),
+            "site": d.get("site", "Default"),
+            "vendor": d.get("vendor", "Generic"),
+        }
+        for d in sorted(
+            snmp_cache.devices.values(),
+            key=lambda x: (not bool(x.get("snmp_enabled")), not bool(x.get("auto_discovered")), str(x.get("hostname", ""))),
+        )[:150]
+    ]
+    ifaces_meta = sorted(
+        {
+            str(m.get("name"))
+            for m in snmp_cache.interfaces.values()
+            if m.get("name")
+        }
+    )[:150]
+    sites_meta = sorted({str(d.get("site")) for d in snmp_cache.devices.values() if d.get("site")})[:80]
+    upstreams_meta = sorted({str(u.get("provider_name")) for u in upstream_manager.get_all() if u.get("provider_name")})
+    return {
+        "users": auth_manager.list_users(),
+        "options": {
+            "tabs": ALL_USER_TABS,
+            "devices": devices_meta,
+            "interfaces": ifaces_meta,
+            "sites": sites_meta,
+            "upstreams": upstreams_meta,
+        },
+    }
+
+@app.post("/api/v1/admin/users")
+async def admin_create_user(request: Request):
+    body = await request.json()
+    try:
+        created = auth_manager.create_user(
+            username=body.get("username", ""),
+            password=body.get("password", ""),
+            role=body.get("role", "user"),
+            full_name=body.get("full_name", ""),
+            scope=body.get("scope"),
+            active=bool(body.get("active", True)),
+        )
+        _ttl_clear()
+        return {"status": "SUCCESS", "user": created}
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+@app.put("/api/v1/admin/users/{username}")
+async def admin_update_user(username: str, request: Request):
+    body = await request.json()
+    try:
+        updated = auth_manager.update_user(
+            username=username,
+            role=body.get("role"),
+            full_name=body.get("full_name"),
+            password=body.get("password"),
+            scope=body.get("scope"),
+            active=body.get("active"),
+        )
+        _ttl_clear()
+        return {"status": "SUCCESS", "user": updated}
+    except KeyError as e:
+        return JSONResponse(status_code=404, content={"error": str(e)})
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+@app.delete("/api/v1/admin/users/{username}")
+def admin_delete_user(username: str, request: Request):
+    actor = getattr(request.state, "user", {}).get("username", "")
+    try:
+        auth_manager.delete_user(username, acting_username=actor)
+        _ttl_clear()
+        return {"status": "SUCCESS", "deleted": username}
+    except KeyError as e:
+        return JSONResponse(status_code=404, content={"error": str(e)})
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+@app.get("/api/v1/admin/config")
+def admin_get_config():
+    return {"config": config, "config_path": config_path}
+
+@app.put("/api/v1/admin/config")
+async def admin_update_config(request: Request):
+    body = await request.json()
+    new_cfg = body.get("config") if isinstance(body.get("config"), dict) else body
+    if not isinstance(new_cfg, dict):
+        return JSONResponse(status_code=400, content={"error": "Invalid configuration payload"})
+
+    # Enforce Air-Gap webhook IP validation (AGENTS.md)
+    webhook_url = (new_cfg.get("alerting") or {}).get("dispatch_webhook", "")
+    ok, err_msg = _validate_private_webhook(webhook_url)
+    if not ok:
+        return JSONResponse(status_code=400, content={"error": err_msg})
+
+    # Merge top-level sections cleanly
+    restart_keys = ("server", "listeners")
+    old_restart_snap = {k: config.get(k) for k in restart_keys}
+    merged = dict(config)
+    for section, vals in new_cfg.items():
+        if isinstance(vals, dict) and isinstance(merged.get(section), dict):
+            sec_copy = dict(merged[section])
+            sec_copy.update(vals)
+            merged[section] = sec_copy
+        else:
+            merged[section] = vals
+
+    tmp_cfg = f"{config_path}.tmp"
+    os.makedirs(os.path.dirname(config_path) or "config", exist_ok=True)
+    with open(tmp_cfg, "w", encoding="utf-8") as f:
+        yaml.safe_dump(merged, f, sort_keys=False)
+    os.replace(tmp_cfg, config_path)
+
+    # Apply live-reloadable settings in memory
+    config.clear()
+    config.update(merged)
+    snmp_cache.default_snmp_community = str(
+        (config.get("enrichment") or {}).get("default_snmp_community", "") or ""
+    ).strip()
+    ddos_detector.config = config
+    anomaly_detector.config = config
+    _ttl_clear()
+
+    restart_required = any(config.get(k) != old_restart_snap.get(k) for k in restart_keys)
+    return {
+        "status": "SUCCESS",
+        "restart_required": restart_required,
+        "config": config,
+    }
+
 # ---------------- API ENDPOINTS ----------------
 
 @app.get("/api/v1/health")
@@ -368,80 +681,110 @@ async def clear_historical_data(request: Request):
     return {"status": "SUCCESS", "cleared": cleared, "timestamp": int(time.time())}
 
 @app.get("/api/v1/overview")
-def get_overview(minutes: int = Query(60, ge=1, le=1440)):
-    return _ttl_get(f"overview:{minutes}", 5.0, lambda: top_talkers.get_overview_kpis(minutes=minutes))
+def get_overview(request: Request, minutes: int = Query(60, ge=1, le=1440)):
+    user, scope, ckey = _user_scope_ctx(request)
+    eff_min = clamp_minutes_for_user(user, minutes)
+    return _ttl_get(f"{ckey}:overview:{eff_min}", 5.0, lambda: top_talkers.get_overview_kpis(minutes=eff_min, user_scope=scope))
 
 @app.get("/api/v1/throughput-timeseries")
-def get_timeseries(minutes: int = Query(60, ge=5, le=1440)):
-    return _ttl_get(f"ts:{minutes}", 5.0, lambda: top_talkers.get_throughput_timeseries(minutes=minutes))
+def get_timeseries(request: Request, minutes: int = Query(60, ge=5, le=1440)):
+    user, scope, ckey = _user_scope_ctx(request)
+    eff_min = clamp_minutes_for_user(user, minutes)
+    return _ttl_get(f"{ckey}:ts:{eff_min}", 5.0, lambda: top_talkers.get_throughput_timeseries(minutes=eff_min, user_scope=scope))
 
 @app.get("/api/v1/top-talkers/sources")
-def get_top_sources(limit: int = 10, minutes: int = 60):
-    return _ttl_get(f"src:{limit}:{minutes}", 5.0, lambda: top_talkers.get_top_source_ips(limit=limit, minutes=minutes))
+def get_top_sources(request: Request, limit: int = 10, minutes: int = 60):
+    user, scope, ckey = _user_scope_ctx(request)
+    eff_min = clamp_minutes_for_user(user, minutes)
+    return _ttl_get(f"{ckey}:src:{limit}:{eff_min}", 5.0, lambda: top_talkers.get_top_source_ips(limit=limit, minutes=eff_min, user_scope=scope))
 
 @app.get("/api/v1/top-talkers/destinations")
-def get_top_destinations(limit: int = 10, minutes: int = 60):
-    return _ttl_get(f"dst:{limit}:{minutes}", 5.0, lambda: top_talkers.get_top_destination_ips(limit=limit, minutes=minutes))
+def get_top_destinations(request: Request, limit: int = 10, minutes: int = 60):
+    user, scope, ckey = _user_scope_ctx(request)
+    eff_min = clamp_minutes_for_user(user, minutes)
+    return _ttl_get(f"{ckey}:dst:{limit}:{eff_min}", 5.0, lambda: top_talkers.get_top_destination_ips(limit=limit, minutes=eff_min, user_scope=scope))
 
 @app.get("/api/v1/conversations")
-def get_conversations(limit: int = 15, minutes: int = 60):
-    return _ttl_get(f"conv:{limit}:{minutes}", 5.0, lambda: top_talkers.get_top_conversations(limit=limit, minutes=minutes))
+def get_conversations(request: Request, limit: int = 15, minutes: int = 60):
+    user, scope, ckey = _user_scope_ctx(request)
+    eff_min = clamp_minutes_for_user(user, minutes)
+    return _ttl_get(f"{ckey}:conv:{limit}:{eff_min}", 5.0, lambda: top_talkers.get_top_conversations(limit=limit, minutes=eff_min, user_scope=scope))
 
 @app.get("/api/v1/applications")
-def get_applications(limit: int = 10, minutes: int = 60):
-    return _ttl_get(f"apps:{limit}:{minutes}", 5.0, lambda: top_talkers.get_top_applications(limit=limit, minutes=minutes))
+def get_applications(request: Request, limit: int = 10, minutes: int = 60):
+    user, scope, ckey = _user_scope_ctx(request)
+    eff_min = clamp_minutes_for_user(user, minutes)
+    return _ttl_get(f"{ckey}:apps:{limit}:{eff_min}", 5.0, lambda: top_talkers.get_top_applications(limit=limit, minutes=eff_min, user_scope=scope))
 
 @app.get("/api/v1/directions")
-def get_directions(minutes: int = 60):
-    return _ttl_get(f"dirs:{minutes}", 5.0, lambda: top_talkers.get_direction_breakdown(minutes=minutes))
+def get_directions(request: Request, minutes: int = 60):
+    user, scope, ckey = _user_scope_ctx(request)
+    eff_min = clamp_minutes_for_user(user, minutes)
+    return _ttl_get(f"{ckey}:dirs:{eff_min}", 5.0, lambda: top_talkers.get_direction_breakdown(minutes=eff_min, user_scope=scope))
 
 @app.get("/api/v1/peering/matrix")
-def get_peering_matrix(limit: int = 20, minutes: int = 60):
-    return _ttl_get(f"peer_mat:{limit}:{minutes}", 8.0, lambda: peering_analyzer.get_asn_matrix(limit=limit, minutes=minutes))
+def get_peering_matrix(request: Request, limit: int = 20, minutes: int = 60):
+    user, scope, ckey = _user_scope_ctx(request)
+    eff_min = clamp_minutes_for_user(user, minutes)
+    return _ttl_get(f"{ckey}:peer_mat:{limit}:{eff_min}", 8.0, lambda: peering_analyzer.get_asn_matrix(limit=limit, minutes=eff_min, user_scope=scope))
 
 @app.get("/api/v1/peering/summary")
-def get_peering_summary(minutes: int = 60):
-    return _ttl_get(f"peer_sum:{minutes}", 8.0, lambda: peering_analyzer.get_transit_vs_peering_summary(minutes=minutes))
+def get_peering_summary(request: Request, minutes: int = 60):
+    user, scope, ckey = _user_scope_ctx(request)
+    eff_min = clamp_minutes_for_user(user, minutes)
+    return _ttl_get(f"{ckey}:peer_sum:{eff_min}", 8.0, lambda: peering_analyzer.get_transit_vs_peering_summary(minutes=eff_min, user_scope=scope))
 
 @app.get("/api/v1/interfaces/utilization")
 def get_interface_utilization(
+    request: Request,
     limit: int = 50,
     minutes: int = 15,
     device_name: str = None,
     if_description: str = None,
     status: str = None,
 ):
-    key = f"if_util:{limit}:{minutes}:{device_name or ''}:{if_description or ''}:{status or ''}"
+    user, scope, ckey = _user_scope_ctx(request)
+    eff_min = clamp_minutes_for_user(user, minutes)
+    key = f"{ckey}:if_util:{limit}:{eff_min}:{device_name or ''}:{if_description or ''}:{status or ''}"
     return _ttl_get(
         key,
         10.0,
         lambda: interface_analyzer.get_interface_utilization(
             limit=limit,
-            minutes=minutes,
+            minutes=eff_min,
             device_name=device_name,
             if_description=if_description,
             status_filter=status,
+            user_scope=scope,
         ),
     )
 
 @app.get("/api/v1/interfaces/history")
 def get_interface_history(
+    request: Request,
     device_id: str = Query(...),
     if_index: int = Query(...),
     minutes: int = 60,
     start_time: str = None,
     end_time: str = None,
 ):
-    return interface_analyzer.get_interface_history(
+    user, scope, _ = _user_scope_ctx(request)
+    eff_min = clamp_minutes_for_user(user, minutes)
+    res = interface_analyzer.get_interface_history(
         device_id=device_id,
         if_index=if_index,
-        minutes=minutes,
+        minutes=eff_min,
         start_time=start_time,
         end_time=end_time,
+        user_scope=scope,
     )
+    if isinstance(res, dict) and res.get("source") == "BLOCKED":
+        return JSONResponse(status_code=403, content={"error": "Interface access restricted by account policy"})
+    return res
 
 @app.get("/api/v1/subnets/history")
 async def get_subnet_history(
+    request: Request,
     subnet: str = Query(...),
     minutes: int = 60,
     start_time: str = None,
@@ -449,7 +792,9 @@ async def get_subnet_history(
     device_name: str = None,
     in_if_name: str = None,
 ):
-    key = f"sub_hist:{subnet}:{minutes}:{start_time or ''}:{end_time or ''}:{device_name or ''}:{in_if_name or ''}"
+    user, scope, ckey = _user_scope_ctx(request)
+    eff_min = clamp_minutes_for_user(user, minutes)
+    key = f"{ckey}:sub_hist:{subnet}:{eff_min}:{start_time or ''}:{end_time or ''}:{device_name or ''}:{in_if_name or ''}"
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(
         None,
@@ -458,28 +803,33 @@ async def get_subnet_history(
             10.0,
             lambda: pattern_engine.get_subnet_history(
                 subnet=subnet,
-                minutes=minutes,
+                minutes=eff_min,
                 start_time=start_time,
                 end_time=end_time,
                 device_name=device_name,
                 in_if_name=in_if_name,
+                user_scope=scope,
             ),
         ),
     )
 
 @app.get("/api/v1/interfaces/utilization/export")
 def export_interface_utilization_csv(
+    request: Request,
     minutes: int = 60,
     device_name: str = None,
     if_description: str = None,
 ):
     import csv, io
     from fastapi.responses import Response
+    user, scope, _ = _user_scope_ctx(request)
+    eff_min = clamp_minutes_for_user(user, minutes)
     rows = interface_analyzer.get_interface_utilization(
         limit=500,
-        minutes=minutes,
+        minutes=eff_min,
         device_name=device_name,
         if_description=if_description,
+        user_scope=scope,
     )
     output = io.StringIO()
     writer = csv.writer(output)
@@ -555,11 +905,12 @@ def get_chargebacks(days: int = 30):
     return billing_engine.generate_tenant_chargeback_report(days=days)
 
 @app.get("/api/v1/devices")
-def get_devices(limit: int = 100, vendor: str = None, site: str = None, auto_discovered: bool = None):
+def get_devices(request: Request, limit: int = 100, vendor: str = None, site: str = None, auto_discovered: bool = None):
+    user, scope, _ = _user_scope_ctx(request)
     idle_timeout = int(config.get("collector", {}).get("device_idle_timeout_seconds", 1800))
     if ingest_queue.qsize() < 1000:
         snmp_cache.prune_inactive_devices(max_idle_seconds=idle_timeout)
-    devices = list(snmp_cache.devices.values())
+    devices = [d for d in snmp_cache.devices.values() if device_allowed_by_scope(d, scope)]
     if auto_discovered is True:
         devices = [d for d in devices if d.get("auto_discovered") is True or d.get("vendor") == "Auto-Discovered"]
     if vendor:
@@ -574,7 +925,7 @@ def get_devices(limit: int = 100, vendor: str = None, site: str = None, auto_dis
         item["snmp_community_masked"] = ("••••" + comm[-2:]) if len(comm) > 2 else ("••••" if comm else "")
         safe_devices.append(item)
     return {
-        "total_count": len(snmp_cache.devices),
+        "total_count": len(devices),
         "filtered_count": len(devices),
         "devices": safe_devices
     }
@@ -663,18 +1014,23 @@ async def poll_device_snmp_endpoint(device_id: str):
     return result
 
 @app.get("/api/v1/devices/{device_id}/details")
-def get_device_details(device_id: str):
+def get_device_details(device_id: str, request: Request):
     """Returns full device metadata and all interfaces belonging to this router."""
+    user, scope, _ = _user_scope_ctx(request)
     dev = snmp_cache.devices.get(device_id)
     if not dev:
         return JSONResponse(status_code=404, content={"error": f"Device {device_id} not found"})
+    if scope and not device_allowed_by_scope(dev, scope):
+        return JSONResponse(status_code=403, content={"error": "Device access restricted by account policy"})
     safe_dev = dict(dev)
     comm = safe_dev.pop("snmp_community", "")
     safe_dev["snmp_configured"] = bool(comm)
     safe_dev["snmp_community_masked"] = ("••••" + comm[-2:]) if len(comm) > 2 else ("••••" if comm else "")
 
     dev_ip = dev.get("ip", "")
-    interfaces = interface_analyzer.get_interface_utilization(limit=200, minutes=60, device_name=dev.get("hostname") or dev_ip)
+    interfaces = interface_analyzer.get_interface_utilization(
+        limit=200, minutes=clamp_minutes_for_user(user, 60), device_name=dev.get("hostname") or dev_ip, user_scope=scope
+    )
     interfaces = [i for i in interfaces if i.get("device_id") == device_id or i.get("device_ip") == dev_ip]
 
     return {
@@ -684,7 +1040,8 @@ def get_device_details(device_id: str):
     }
 
 @app.get("/api/v1/raw-flows")
-def get_raw_flows(limit: int = 50, src_ip: str = None, dst_ip: str = None, protocol: int = None, dscp: int = None, ip_version: str = None, start_time: str = None, end_time: str = None):
+def get_raw_flows(request: Request, limit: int = 50, src_ip: str = None, dst_ip: str = None, protocol: int = None, dscp: int = None, ip_version: str = None, start_time: str = None, end_time: str = None):
+    user, scope, _ = _user_scope_ctx(request)
     conditions = ["1=1"]
     if start_time:
         conditions.append(f"timestamp >= CAST('{start_time}' AS TIMESTAMP)")
@@ -702,6 +1059,9 @@ def get_raw_flows(limit: int = 50, src_ip: str = None, dst_ip: str = None, proto
         conditions.append("(strpos(src_ip, ':') > 0 OR strpos(dst_ip, ':') > 0)")
     elif str(ip_version or "").strip() == "4":
         conditions.append("(strpos(src_ip, ':') = 0 AND strpos(dst_ip, ':') = 0)")
+    scope_sql = build_user_scope_sql(scope, use_agg=False)
+    if scope_sql:
+        conditions.append(scope_sql)
 
     where_sql = " AND ".join(conditions)
     sql = f"""
@@ -729,30 +1089,42 @@ def get_raw_flows(limit: int = 50, src_ip: str = None, dst_ip: str = None, proto
 @app.post("/api/v1/pattern/query")
 async def query_traffic_pattern(request: Request):
     import json as _json
+    user, scope, ckey = _user_scope_ctx(request)
     req = await request.json()
     criteria = dict(req)
-    minutes = int(criteria.pop("time_window_minutes", 60) or 60)
+    criteria.pop("_user_scope", None)
+    minutes = clamp_minutes_for_user(user, int(criteria.pop("time_window_minutes", 60) or 60))
     lightweight = bool(criteria.pop("lightweight", False))
-    cache_key = f"pat_q:{minutes}:{int(lightweight)}:{_json.dumps(criteria, sort_keys=True)}"
+    cache_key = f"{ckey}:pat_q:{minutes}:{int(lightweight)}:{_json.dumps(criteria, sort_keys=True)}"
+    if scope:
+        criteria["_user_scope"] = scope
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(None, lambda: _ttl_get(cache_key, 15.0, lambda: pattern_engine.analyze_pattern(criteria, minutes=minutes, lightweight=lightweight)))
 
 @app.post("/api/v1/pattern/multiview")
 async def get_pattern_multiview(request: Request):
     import json as _json
+    user, scope, ckey = _user_scope_ctx(request)
     req = await request.json()
     criteria = dict(req)
-    minutes = int(criteria.pop("time_window_minutes", 60) or 60)
+    criteria.pop("_user_scope", None)
+    minutes = clamp_minutes_for_user(user, int(criteria.pop("time_window_minutes", 60) or 60))
     preset = str(criteria.pop("preset", "DYNAMIC") or "DYNAMIC")
-    cache_key = f"pat_mv:{minutes}:{preset}:{_json.dumps(criteria, sort_keys=True)}"
+    cache_key = f"{ckey}:pat_mv:{minutes}:{preset}:{_json.dumps(criteria, sort_keys=True)}"
+    if scope:
+        criteria["_user_scope"] = scope
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(None, lambda: _ttl_get(cache_key, 15.0, lambda: pattern_engine.get_multiview_flow_data(criteria, minutes=minutes, preset=preset)))
 
 @app.post("/api/v1/pattern/compare")
 async def compare_traffic_patterns_endpoint(request: Request):
     """Compares traffic patterns across two time horizons (Day-to-Day, Week-to-Week, Month-by-Month, or Custom)."""
+    user, scope, _ = _user_scope_ctx(request)
     req = await request.json()
-    criteria = req.get("criteria", {})
+    criteria = dict(req.get("criteria", {}))
+    criteria.pop("_user_scope", None)
+    if scope:
+        criteria["_user_scope"] = scope
     compare_mode = req.get("compare_mode", "DAY_TO_DAY")
     period_current = req.get("period_current")
     period_baseline = req.get("period_baseline")
@@ -769,6 +1141,7 @@ async def compare_traffic_patterns_endpoint(request: Request):
 
 @app.get("/api/v1/pattern/compare")
 def get_traffic_pattern_comparison(
+    request: Request,
     mode: str = "DAY_TO_DAY",
     src_as: int = None,
     dst_as: int = None,
@@ -781,6 +1154,7 @@ def get_traffic_pattern_comparison(
     selected_date: str = None
 ):
     """GET endpoint for traffic pattern comparison."""
+    user, scope, _ = _user_scope_ctx(request)
     criteria = {}
     if src_as: criteria["src_as"] = src_as
     if dst_as: criteria["dst_as"] = dst_as
@@ -791,15 +1165,17 @@ def get_traffic_pattern_comparison(
     if upstream_provider: criteria["upstream_provider"] = upstream_provider
     if service_name: criteria["service_name"] = service_name
     if selected_date: criteria["selected_date"] = selected_date
+    if scope: criteria["_user_scope"] = scope
     return pattern_engine.compare_traffic_patterns(criteria=criteria, compare_mode=mode)
 
 _pattern_options_cache: dict = {"ts": 0.0, "data": None}
 
 @app.get("/api/v1/pattern/options")
-def get_pattern_filter_options():
+def get_pattern_filter_options(request: Request):
     """Provides fast cached autocomplete dropdown lists for active devices, interfaces, ASNs, countries, and apps."""
+    user, scope, _ = _user_scope_ctx(request)
     now = time.time()
-    if _pattern_options_cache["data"] is not None and (now - _pattern_options_cache["ts"]) < 10.0:
+    if not scope and _pattern_options_cache["data"] is not None and (now - _pattern_options_cache["ts"]) < 10.0:
         return _pattern_options_cache["data"]
 
     from analytics.time_utils import utc_cutoff_sql
@@ -865,6 +1241,12 @@ def get_pattern_filter_options():
     countries_res = storage.query(f"SELECT DISTINCT dst_country FROM raw_flows WHERE timestamp >= {cutoff} AND dst_country NOT IN ('UN', 'UNKNOWN') LIMIT 30;")
     apps_res = storage.query(f"SELECT DISTINCT application FROM raw_flows WHERE timestamp >= {cutoff} LIMIT 30;")
 
+    if scope:
+        devs_res = [
+            d for d in devs_res
+            if device_allowed_by_scope(snmp_cache.devices.get(d["device_id"], d), scope)
+        ]
+
     result = {
         "asns": [{"as": r["dst_as"], "name": r["dst_as_name"]} for r in asns_res],
         "devices": devs_res,
@@ -874,8 +1256,9 @@ def get_pattern_filter_options():
         "upstream_providers": sorted(list(set(u["provider_name"] for u in upstream_manager.get_all()))),
         "services": sorted(list(set(u["service_name"] for u in upstream_manager.get_all())))
     }
-    _pattern_options_cache["ts"] = now
-    _pattern_options_cache["data"] = result
+    if not scope:
+        _pattern_options_cache["ts"] = now
+        _pattern_options_cache["data"] = result
     return result
 
 # ================= AUTOMATED REPORTS & NOTIFICATIONS =================
@@ -1019,9 +1402,19 @@ def get_simulated_attack_status():
 # ================= UPSTREAM PROVIDERS & IIG TRAFFIC SHIFT ENGINE =================
 
 @app.get("/api/v1/upstreams")
-def get_upstreams(minutes: int = 5):
+def get_upstreams(request: Request, minutes: int = 5):
     """Returns all Upstream Providers & Services with real-time wire-rate Gbps and utilization %."""
-    return upstream_manager.calculate_utilization(storage, window_minutes=minutes)
+    user, scope, _ = _user_scope_ctx(request)
+    res = upstream_manager.calculate_utilization(storage, window_minutes=clamp_minutes_for_user(user, minutes))
+    if scope and scope.get("allowed_upstreams"):
+        allowed = {u.lower() for u in scope["allowed_upstreams"]}
+        filtered = [
+            u for u in res.get("upstreams", [])
+            if str(u.get("provider_name", "")).lower() in allowed or str(u.get("service_name", "")).lower() in allowed
+        ]
+        res = dict(res)
+        res["upstreams"] = filtered
+    return res
 
 @app.post("/api/v1/upstreams")
 async def create_upstream(request: Request):
@@ -1068,9 +1461,11 @@ async def execute_traffic_shift(request: Request):
     return {"status": "EXECUTED", "message": "BGP route policy applied successfully.", "suggestion_id": suggestion_id}
 
 @app.get("/api/v1/upstreams/multi-parameter-flows")
-def get_multi_parameter_flows(group_by: str = "IP_TO_IP", minutes: int = 60, limit: int = 50, start_time: str = None, end_time: str = None):
+def get_multi_parameter_flows(request: Request, group_by: str = "IP_TO_IP", minutes: int = 60, limit: int = 50, start_time: str = None, end_time: str = None):
     """Multi-parameter flow mapping across IP-to-IP, Prefix-to-Prefix, Device-to-IP, ASN-to-ASN, and Upstream-to-Service."""
-    return pattern_engine.get_multi_parameter_flows(group_by=group_by, minutes=minutes, limit=limit, start_time=start_time, end_time=end_time)
+    user, scope, _ = _user_scope_ctx(request)
+    eff_min = clamp_minutes_for_user(user, minutes)
+    return pattern_engine.get_multi_parameter_flows(group_by=group_by, minutes=eff_min, limit=limit, start_time=start_time, end_time=end_time, user_scope=scope)
 
 # ================= MOBILE APP API HUB =================
 
@@ -1104,17 +1499,22 @@ def get_mobile_summary():
         ]
     }
 
-# WebSocket for real-time live events
+# WebSocket for real-time live events (authenticated)
 @app.websocket("/ws/live")
 async def websocket_endpoint(websocket: WebSocket):
+    ws_tok = websocket.cookies.get(_COOKIE_NAME)
+    ws_user = auth_manager.verify_session_token(ws_tok)
+    if not ws_user:
+        await websocket.close(code=4401)
+        return
     await websocket.accept()
-    connected_websockets.add(websocket)
+    connected_websockets[websocket] = ws_user
     try:
         while True:
             # Keepalive receiver
-            data = await websocket.receive_text()
+            await websocket.receive_text()
     except WebSocketDisconnect:
-        connected_websockets.discard(websocket)
+        connected_websockets.pop(websocket, None)
 
 # Serve Frontend static directory
 ui_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "ui")

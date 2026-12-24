@@ -3,10 +3,34 @@
  */
 
 let currentTab = 'overview';
+let currentUser = null;
+let authBootstrapped = false;
+let autoRefreshTimer = null;
+let adminUsersCache = [];
+let adminOptionsCache = { tabs: [], devices: [], interfaces: [], sites: [], upstreams: [] };
+let editingUsername = null;
 let leafletMap = null;
 let leafletFlowLayer = null;
 let ws = null;
 let lastHiddenAt = 0;
+
+// Ensure all /api/ calls carry session cookie & handle 401/403 globally
+const _nativeFetch = window.fetch.bind(window);
+window.fetch = async function(input, init = {}) {
+  const urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+  const isApi = urlStr.startsWith('/api/') || urlStr.includes('/api/v1/');
+  const opts = isApi ? { credentials: 'same-origin', ...init } : init;
+  const res = await _nativeFetch(input, opts);
+  if (isApi && !urlStr.includes('/api/v1/auth/login') && !urlStr.includes('/api/v1/auth/me')) {
+    if (res.status === 401) {
+      currentUser = null;
+      showLoginOverlay('Session expired. Please sign in again.');
+    } else if (res.status === 403 && !urlStr.includes('/api/v1/auth/')) {
+      showToast('Access denied by your account permissions.', 'error');
+    }
+  }
+  return res;
+};
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = 20000) {
   const controller = new AbortController();
@@ -139,27 +163,183 @@ function restoreUIStateInputs() {
   }
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
   initCharts();
   initClock();
-  initWebSocket();
-  pollAttackStatus();
   registerPWA();
+  await initAuthSession();
+});
 
-  const saved = restoreUIStateInputs();
-  if (saved && saved.currentTab && saved.currentTab !== 'overview') {
-    switchTab(saved.currentTab);
-  } else {
-    loadOverview();
+function startAuthenticatedApp(user) {
+  currentUser = user;
+  hideLoginOverlay();
+  applyUserPermissionsUI(user);
+
+  if (!authBootstrapped) {
+    authBootstrapped = true;
+    initWebSocket();
+    if (user.role === 'admin') {
+      pollAttackStatus();
+    }
+    autoRefreshTimer = setInterval(() => {
+      if (currentUser && document.visibilityState === 'visible' && currentTab !== 'pattern' && currentTab !== 'admin') {
+        refreshCurrentTab();
+      }
+    }, 15000);
   }
 
-  // Auto-refresh live tabs every 15 seconds only when browser tab is visible
-  setInterval(() => {
-    if (document.visibilityState === 'visible' && currentTab !== 'pattern') {
-      refreshCurrentTab();
+  const saved = restoreUIStateInputs();
+  let startTab = (saved && saved.currentTab) ? saved.currentTab : 'overview';
+  if (!isTabAllowedForCurrentUser(startTab)) {
+    const allowed = (user.scope && user.scope.allowed_tabs && user.scope.allowed_tabs.length) ? user.scope.allowed_tabs : ['overview'];
+    startTab = allowed[0];
+  }
+  switchTab(startTab);
+
+  if (user.must_change_password) {
+    showToast('Security notice: Please change the default administrator password using the key icon in the top bar.', 'warning');
+  }
+}
+
+function isTabAllowedForCurrentUser(tabId) {
+  if (!currentUser) return false;
+  if (currentUser.role === 'admin') return true;
+  if (tabId === 'admin') return false;
+  const allowed = (currentUser.scope && currentUser.scope.allowed_tabs) ? currentUser.scope.allowed_tabs : [];
+  return allowed.length === 0 || allowed.includes(tabId);
+}
+
+function showLoginOverlay(errMsg = '') {
+  const ov = document.getElementById('auth-login-overlay');
+  if (ov) ov.classList.remove('hidden');
+  const errBox = document.getElementById('login-error-box');
+  if (errBox) {
+    if (errMsg) {
+      errBox.innerText = errMsg;
+      errBox.classList.remove('hidden');
+    } else {
+      errBox.classList.add('hidden');
     }
-  }, 15000);
-});
+  }
+}
+
+function hideLoginOverlay() {
+  const ov = document.getElementById('auth-login-overlay');
+  if (ov) ov.classList.add('hidden');
+  const errBox = document.getElementById('login-error-box');
+  if (errBox) errBox.classList.add('hidden');
+}
+
+async function initAuthSession() {
+  try {
+    const res = await fetch('/api/v1/auth/me');
+    const data = await res.json();
+    if (data && data.authenticated && data.user) {
+      startAuthenticatedApp(data.user);
+    } else {
+      showLoginOverlay('');
+    }
+  } catch (e) {
+    showLoginOverlay('Unable to reach authentication service.');
+  }
+}
+
+async function submitLogin(event) {
+  event.preventDefault();
+  const u = (document.getElementById('login-username')?.value || '').trim();
+  const p = document.getElementById('login-password')?.value || '';
+  const btn = document.getElementById('btn-login-submit');
+  const errBox = document.getElementById('login-error-box');
+  if (errBox) errBox.classList.add('hidden');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>Signing in...</span>'; }
+  try {
+    const res = await fetch('/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: u, password: p })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showLoginOverlay(data.error || 'Invalid username or password');
+      return;
+    }
+    const pwEl = document.getElementById('login-password');
+    if (pwEl) pwEl.value = '';
+    startAuthenticatedApp(data.user);
+    showToast(`Signed in as ${data.user.username} (${data.user.role.toUpperCase()})`, 'success');
+  } catch (e) {
+    showLoginOverlay('Login request failed. Please try again.');
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-right-to-bracket"></i><span>Sign In</span>'; }
+  }
+}
+
+async function logoutUser() {
+  try {
+    await fetch('/api/v1/auth/logout', { method: 'POST' });
+  } catch (e) {}
+  currentUser = null;
+  authBootstrapped = false;
+  if (autoRefreshTimer) { clearInterval(autoRefreshTimer); autoRefreshTimer = null; }
+  if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+  document.getElementById('header-user-bar')?.classList.add('hidden');
+  showLoginOverlay('');
+  showToast('Signed out successfully', 'info');
+}
+
+function applyUserPermissionsUI(user) {
+  const isAdmin = user && user.role === 'admin';
+  const userBar = document.getElementById('header-user-bar');
+  if (userBar) userBar.classList.remove('hidden');
+  const unameEl = document.getElementById('header-username');
+  if (unameEl) unameEl.innerText = user.username;
+  const roleBadge = document.getElementById('header-role-badge');
+  if (roleBadge) {
+    roleBadge.innerText = isAdmin ? 'ADMIN' : 'USER';
+    roleBadge.className = isAdmin
+      ? 'px-1.5 py-0.2 rounded text-[9px] font-bold uppercase bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
+      : 'px-1.5 py-0.2 rounded text-[9px] font-bold uppercase bg-amber-500/20 text-amber-300 border border-amber-500/30';
+  }
+
+  // Scope summary badge for restricted users
+  const scopeBadge = document.getElementById('header-scope-badge');
+  if (scopeBadge) {
+    const sc = user.scope || {};
+    const parts = [];
+    if ((sc.allowed_devices || []).length) parts.push(`${sc.allowed_devices.length} dev`);
+    if ((sc.allowed_interfaces || []).length) parts.push(`${sc.allowed_interfaces.length} if`);
+    if ((sc.allowed_asns || []).length) parts.push(`${sc.allowed_asns.length} AS`);
+    if ((sc.allowed_prefixes || []).length) parts.push(`${sc.allowed_prefixes.length} pfx`);
+    if ((sc.allowed_sites || []).length) parts.push(`${sc.allowed_sites.length} site`);
+    if ((sc.allowed_upstreams || []).length) parts.push(`${sc.allowed_upstreams.length} up`);
+    if (sc.allowed_ip_versions) parts.push(`IPv${sc.allowed_ip_versions}`);
+    if (!isAdmin && parts.length) {
+      scopeBadge.innerText = `Limited: ${parts.join(' · ')}`;
+      scopeBadge.classList.remove('hidden');
+    } else {
+      scopeBadge.classList.add('hidden');
+    }
+  }
+
+  // Show/hide admin-only controls
+  document.querySelectorAll('[data-admin-only="true"]').forEach(el => {
+    if (isAdmin) el.classList.remove('hidden');
+    else el.classList.add('hidden');
+  });
+
+  // Show/hide sidebar tabs based on allowed_tabs
+  document.querySelectorAll('.nav-btn[data-tab-id]').forEach(btn => {
+    const tid = btn.getAttribute('data-tab-id');
+    if (tid === 'admin') {
+      if (isAdmin) btn.classList.remove('hidden');
+      else btn.classList.add('hidden');
+    } else if (isTabAllowedForCurrentUser(tid)) {
+      btn.classList.remove('hidden');
+    } else {
+      btn.classList.add('hidden');
+    }
+  });
+}
 
 function registerPWA() {
   if ('serviceWorker' in navigator) {
@@ -211,6 +391,10 @@ function initWebSocket() {
 }
 
 function switchTab(tabId) {
+  if (currentUser && !isTabAllowedForCurrentUser(tabId)) {
+    showToast(`Access to '${tabId}' is restricted for your account.`, 'error');
+    return;
+  }
   currentTab = tabId;
   saveUIState();
 
@@ -250,6 +434,7 @@ function switchTab(tabId) {
     else if (tabId === 'reports') loadReports();
     else if (tabId === 'devices') loadDevicesList();
     else if (tabId === 'explorer') queryRawFlows();
+    else if (tabId === 'admin') { loadAdminUsers(); loadAdminConfig(); }
 
     window.dispatchEvent(new Event('resize'));
   }, 50);
@@ -3612,4 +3797,362 @@ function exportCombinedEntitiesCSV() {
   a.click();
   document.body.removeChild(a);
   showToast('Exported combined list CSV successfully', 'success');
+}
+
+// ================= PASSWORD CHANGE & ADMIN RBAC CONSOLE =================
+
+function openChangePasswordModal() {
+  document.getElementById('cp-current').value = '';
+  document.getElementById('cp-new').value = '';
+  document.getElementById('cp-confirm').value = '';
+  document.getElementById('modal-change-password')?.classList.remove('hidden');
+}
+
+function closeChangePasswordModal() {
+  document.getElementById('modal-change-password')?.classList.add('hidden');
+}
+
+async function submitChangePassword() {
+  const cur = document.getElementById('cp-current')?.value || '';
+  const nw = document.getElementById('cp-new')?.value || '';
+  const cfm = document.getElementById('cp-confirm')?.value || '';
+  if (nw.length < 6) {
+    showToast('New password must be at least 6 characters', 'error');
+    return;
+  }
+  if (nw !== cfm) {
+    showToast('New passwords do not match', 'error');
+    return;
+  }
+  try {
+    const res = await fetch('/api/v1/auth/change-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ current_password: cur, new_password: nw })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || 'Failed to update password', 'error');
+      return;
+    }
+    currentUser = data.user;
+    closeChangePasswordModal();
+    showToast('Password updated successfully', 'success');
+  } catch (e) {
+    showToast('Failed to update password', 'error');
+  }
+}
+
+function switchAdminSubtab(sub) {
+  const pUsers = document.getElementById('admin-panel-users');
+  const pCfg = document.getElementById('admin-panel-config');
+  const bUsers = document.getElementById('btn-admin-sub-users');
+  const bCfg = document.getElementById('btn-admin-sub-config');
+  if (sub === 'config') {
+    pUsers?.classList.add('hidden');
+    pCfg?.classList.remove('hidden');
+    if (bCfg) bCfg.className = 'px-3.5 py-1.5 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold transition';
+    if (bUsers) bUsers.className = 'px-3.5 py-1.5 rounded-lg text-slate-400 hover:text-white font-medium transition';
+    loadAdminConfig();
+  } else {
+    pCfg?.classList.add('hidden');
+    pUsers?.classList.remove('hidden');
+    if (bUsers) bUsers.className = 'px-3.5 py-1.5 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold transition';
+    if (bCfg) bCfg.className = 'px-3.5 py-1.5 rounded-lg text-slate-400 hover:text-white font-medium transition';
+    loadAdminUsers();
+  }
+}
+
+async function loadAdminUsers() {
+  const tbody = document.getElementById('admin-users-tbody');
+  if (!tbody) return;
+  try {
+    const res = await fetch('/api/v1/admin/users');
+    if (!res.ok) return;
+    const data = await res.json();
+    adminUsersCache = data.users || [];
+    adminOptionsCache = data.options || adminOptionsCache;
+
+    tbody.innerHTML = adminUsersCache.map(u => {
+      const isAdm = u.role === 'admin';
+      const sc = u.scope || {};
+      const badges = [];
+      if (isAdm) {
+        badges.push('<span class="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[10px]">Unrestricted Full Access</span>');
+      } else {
+        if ((sc.allowed_devices || []).length) badges.push(`<span class="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 text-[10px]">Devices: ${sc.allowed_devices.length}</span>`);
+        if ((sc.allowed_interfaces || []).length) badges.push(`<span class="px-1.5 py-0.5 rounded bg-slate-800 text-emerald-300 text-[10px]">Ifaces: ${sc.allowed_interfaces.length}</span>`);
+        if ((sc.allowed_asns || []).length) badges.push(`<span class="px-1.5 py-0.5 rounded bg-slate-800 text-purple-300 text-[10px]">ASNs: ${sc.allowed_asns.join(', ')}</span>`);
+        if ((sc.allowed_prefixes || []).length) badges.push(`<span class="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 text-[10px]">Prefixes: ${sc.allowed_prefixes.length}</span>`);
+        if ((sc.allowed_sites || []).length) badges.push(`<span class="px-1.5 py-0.5 rounded bg-slate-800 text-blue-300 text-[10px]">Sites: ${sc.allowed_sites.join(', ')}</span>`);
+        if ((sc.allowed_upstreams || []).length) badges.push(`<span class="px-1.5 py-0.5 rounded bg-slate-800 text-pink-300 text-[10px]">Upstreams: ${sc.allowed_upstreams.length}</span>`);
+        if (sc.allowed_ip_versions) badges.push(`<span class="px-1.5 py-0.5 rounded bg-purple-600/20 text-purple-200 text-[10px]">IPv${sc.allowed_ip_versions}</span>`);
+        if ((sc.allowed_tabs || []).length) badges.push(`<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">Tabs: ${sc.allowed_tabs.length}</span>`);
+        if (sc.max_time_window_minutes > 0) badges.push(`<span class="px-1.5 py-0.5 rounded bg-slate-800 text-amber-200 text-[10px]">Max ${sc.max_time_window_minutes}m</span>`);
+        if (!sc.can_export_csv) badges.push('<span class="px-1.5 py-0.5 rounded bg-rose-950 text-rose-300 text-[10px]">No CSV</span>');
+        if (!badges.length) badges.push('<span class="text-slate-400 text-[10px]">Read-Only (All Telemetry)</span>');
+      }
+      const lastLogin = u.last_login ? new Date(u.last_login * 1000).toLocaleString() : 'Never';
+      const safeU = String(u.username).replace(/'/g, "\\'");
+      const canDel = currentUser && currentUser.username !== u.username;
+      return `
+        <tr class="hover:bg-slate-800/40 transition">
+          <td class="py-2.5 px-3 font-bold text-white">${u.username}</td>
+          <td class="py-2.5 px-3 text-slate-300 font-sans">${u.full_name || '-'}</td>
+          <td class="py-2.5 px-3"><span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase ${isAdm ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30' : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'}">${u.role}</span></td>
+          <td class="py-2.5 px-3"><div class="flex flex-wrap gap-1">${badges.join('')}</div></td>
+          <td class="py-2.5 px-3">${u.active ? '<span class="text-emerald-400 font-semibold">ACTIVE</span>' : '<span class="text-rose-400 font-semibold">DISABLED</span>'}</td>
+          <td class="py-2.5 px-3 text-slate-400 text-[11px]">${lastLogin}</td>
+          <td class="py-2.5 px-3 text-right space-x-1">
+            <button onclick="openUserEditorModal('${safeU}')" class="px-2.5 py-1 rounded bg-cyan-600/20 hover:bg-cyan-600/40 text-cyan-300 border border-cyan-500/30 text-[10px] font-sans font-semibold">Edit / Scope</button>
+            ${canDel ? `<button onclick="deleteUserAccount('${safeU}')" class="px-2 py-1 rounded bg-rose-950/60 hover:bg-rose-900 text-rose-300 border border-rose-700/40 text-[10px] font-sans font-semibold">Delete</button>` : ''}
+          </td>
+        </tr>
+      `;
+    }).join('') || '<tr><td colspan="7" class="py-6 text-center text-slate-500">No users configured.</td></tr>';
+  } catch (e) {
+    console.error('Failed to load admin users:', e);
+  }
+}
+
+function toggleUserScopeSection() {
+  const role = document.getElementById('ue-role')?.value || 'user';
+  const panel = document.getElementById('ue-scope-panel');
+  if (panel) {
+    if (role === 'admin') panel.classList.add('hidden');
+    else panel.classList.remove('hidden');
+  }
+}
+
+function openUserEditorModal(username = null) {
+  editingUsername = username;
+  const existing = username ? adminUsersCache.find(u => u.username === username) : null;
+  const sc = (existing && existing.scope) ? existing.scope : {};
+
+  document.getElementById('user-editor-title').innerHTML = `<i class="fa-solid fa-user-gear text-amber-400"></i><span>${existing ? `Edit User: ${existing.username}` : 'Create New User'}</span>`;
+  const uInput = document.getElementById('ue-username');
+  uInput.value = existing ? existing.username : '';
+  uInput.disabled = !!existing;
+  document.getElementById('ue-fullname').value = existing ? (existing.full_name || '') : '';
+  document.getElementById('ue-role').value = existing ? existing.role : 'user';
+  document.getElementById('ue-password').value = '';
+  document.getElementById('ue-pw-hint').innerText = existing ? '(leave blank to keep current)' : '(min 6 chars, required)';
+  document.getElementById('ue-active').checked = existing ? !!existing.active : true;
+
+  // Populate device checkboxes + custom leftovers
+  const knownDevs = adminOptionsCache.devices || [];
+  const allowedDevsSet = new Set((sc.allowed_devices || []).map(x => String(x).toLowerCase()));
+  const matchedDevKeys = new Set();
+  document.getElementById('ue-devices-checks').innerHTML = knownDevs.map(d => {
+    const val = d.hostname || d.device_id;
+    const isChk = allowedDevsSet.has(String(d.device_id).toLowerCase()) || allowedDevsSet.has(String(d.hostname).toLowerCase());
+    if (isChk) { matchedDevKeys.add(String(d.device_id).toLowerCase()); matchedDevKeys.add(String(d.hostname).toLowerCase()); }
+    return `<label class="flex items-center space-x-2 text-slate-300 cursor-pointer"><input type="checkbox" class="ue-dev-chk rounded bg-slate-800 border-slate-600" value="${val}" ${isChk ? 'checked' : ''}><span class="truncate font-mono text-[11px]">${d.hostname} <span class="text-slate-500">(${d.site})</span></span></label>`;
+  }).join('') || '<div class="text-slate-500 text-[11px]">No devices loaded yet</div>';
+  const extraDevs = (sc.allowed_devices || []).filter(x => !matchedDevKeys.has(String(x).toLowerCase()));
+  document.getElementById('ue-devices-text').value = extraDevs.join(', ');
+
+  // Populate interface checkboxes + custom leftovers
+  const knownIfs = adminOptionsCache.interfaces || [];
+  const allowedIfsSet = new Set((sc.allowed_interfaces || []).map(x => String(x).toLowerCase()));
+  const matchedIfKeys = new Set();
+  document.getElementById('ue-ifaces-checks').innerHTML = knownIfs.map(name => {
+    const isChk = allowedIfsSet.has(String(name).toLowerCase());
+    if (isChk) matchedIfKeys.add(String(name).toLowerCase());
+    return `<label class="flex items-center space-x-2 text-slate-300 cursor-pointer"><input type="checkbox" class="ue-if-chk rounded bg-slate-800 border-slate-600" value="${name}" ${isChk ? 'checked' : ''}><span class="truncate font-mono text-[11px]">${name}</span></label>`;
+  }).join('') || '<div class="text-slate-500 text-[11px]">No interfaces cached yet</div>';
+  const extraIfs = (sc.allowed_interfaces || []).filter(x => !matchedIfKeys.has(String(x).toLowerCase()));
+  document.getElementById('ue-ifaces-text').value = extraIfs.join(', ');
+
+  document.getElementById('ue-asns').value = (sc.allowed_asns || []).join(', ');
+  document.getElementById('ue-prefixes').value = (sc.allowed_prefixes || []).join(', ');
+  document.getElementById('ue-sites').value = (sc.allowed_sites || []).join(', ');
+  document.getElementById('ue-upstreams').value = (sc.allowed_upstreams || []).join(', ');
+  document.getElementById('ue-ip-version').value = sc.allowed_ip_versions || '';
+  document.getElementById('ue-max-window').value = String(sc.max_time_window_minutes || 0);
+  document.getElementById('ue-can-export').checked = sc.can_export_csv !== false;
+
+  const tabs = adminOptionsCache.tabs || ['overview', 'upstreams', 'pattern', 'top-talkers', 'peering', 'interfaces', 'geomap', 'security', 'qos', 'reports', 'capacity', 'billing', 'devices', 'explorer'];
+  const allowedTabs = new Set(sc.allowed_tabs || []);
+  document.getElementById('ue-tabs-checks').innerHTML = tabs.map(t => `
+    <label class="flex items-center space-x-1.5 text-slate-300 cursor-pointer text-[11px] font-mono">
+      <input type="checkbox" class="ue-tab-chk rounded bg-slate-800 border-slate-600" value="${t}" ${allowedTabs.has(t) ? 'checked' : ''}>
+      <span>${t}</span>
+    </label>
+  `).join('');
+
+  toggleUserScopeSection();
+  document.getElementById('modal-user-editor')?.classList.remove('hidden');
+}
+
+function closeUserEditorModal() {
+  document.getElementById('modal-user-editor')?.classList.add('hidden');
+  editingUsername = null;
+}
+
+function _splitCsv(val) {
+  return String(val || '').split(/[,;\n]+/).map(x => x.trim()).filter(Boolean);
+}
+
+async function saveUserAccount() {
+  const uname = (document.getElementById('ue-username')?.value || '').trim().toLowerCase();
+  const role = document.getElementById('ue-role')?.value || 'user';
+  const pw = document.getElementById('ue-password')?.value || '';
+  const fullName = document.getElementById('ue-fullname')?.value || '';
+  const active = !!document.getElementById('ue-active')?.checked;
+
+  const devChecks = Array.from(document.querySelectorAll('.ue-dev-chk:checked')).map(el => el.value);
+  const ifChecks = Array.from(document.querySelectorAll('.ue-if-chk:checked')).map(el => el.value);
+  const tabChecks = Array.from(document.querySelectorAll('.ue-tab-chk:checked')).map(el => el.value);
+
+  const scope = role === 'admin' ? {} : {
+    allowed_devices: [...new Set([...devChecks, ..._splitCsv(document.getElementById('ue-devices-text')?.value)])],
+    allowed_interfaces: [...new Set([...ifChecks, ..._splitCsv(document.getElementById('ue-ifaces-text')?.value)])],
+    allowed_asns: _splitCsv(document.getElementById('ue-asns')?.value),
+    allowed_prefixes: _splitCsv(document.getElementById('ue-prefixes')?.value),
+    allowed_sites: _splitCsv(document.getElementById('ue-sites')?.value),
+    allowed_upstreams: _splitCsv(document.getElementById('ue-upstreams')?.value),
+    allowed_ip_versions: document.getElementById('ue-ip-version')?.value || '',
+    max_time_window_minutes: parseInt(document.getElementById('ue-max-window')?.value || '0', 10),
+    can_export_csv: !!document.getElementById('ue-can-export')?.checked,
+    allowed_tabs: tabChecks
+  };
+
+  try {
+    const isEdit = !!editingUsername;
+    const url = isEdit ? `/api/v1/admin/users/${encodeURIComponent(editingUsername)}` : '/api/v1/admin/users';
+    const body = isEdit
+      ? { role, full_name: fullName, active, scope, ...(pw ? { password: pw } : {}) }
+      : { username: uname, password: pw, role, full_name: fullName, active, scope };
+    const res = await fetch(url, {
+      method: isEdit ? 'PUT' : 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || 'Failed to save user', 'error');
+      return;
+    }
+    closeUserEditorModal();
+    showToast(`User '${data.user.username}' saved`, 'success');
+    loadAdminUsers();
+  } catch (e) {
+    showToast('Failed to save user account', 'error');
+  }
+}
+
+async function deleteUserAccount(username) {
+  if (!confirm(`Delete user '${username}' permanently?`)) return;
+  try {
+    const res = await fetch(`/api/v1/admin/users/${encodeURIComponent(username)}`, { method: 'DELETE' });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || 'Failed to delete user', 'error');
+      return;
+    }
+    showToast(`Deleted user '${username}'`, 'success');
+    loadAdminUsers();
+  } catch (e) {
+    showToast('Failed to delete user', 'error');
+  }
+}
+
+async function loadAdminConfig() {
+  try {
+    const res = await fetch('/api/v1/admin/config');
+    if (!res.ok) return;
+    const data = await res.json();
+    const cfg = data.config || {};
+    document.getElementById('cfg-server-host').value = cfg.server?.host ?? '0.0.0.0';
+    document.getElementById('cfg-server-port').value = cfg.server?.api_port ?? 8080;
+    document.getElementById('cfg-port-nf5').value = cfg.listeners?.netflow_v5?.port ?? 2055;
+    document.getElementById('cfg-port-nf9').value = cfg.listeners?.netflow_v9?.port ?? 2056;
+    document.getElementById('cfg-port-ipfix').value = cfg.listeners?.ipfix?.port ?? 4739;
+    document.getElementById('cfg-port-sflow').value = cfg.listeners?.sflow?.port ?? 6343;
+    document.getElementById('cfg-db-threads').value = cfg.storage?.duckdb?.threads ?? 4;
+    document.getElementById('cfg-batch-size').value = cfg.storage?.batch_size ?? 5000;
+    document.getElementById('cfg-raw-hours').value = cfg.storage?.raw_retention_hours ?? 2;
+    document.getElementById('cfg-agg-days').value = cfg.storage?.retention_days ?? 90;
+    document.getElementById('cfg-snmp-comm').value = cfg.enrichment?.default_snmp_community ?? '';
+    document.getElementById('cfg-ddos-mbps').value = cfg.security?.ddos?.volumetric_threshold_mbps ?? 500;
+    document.getElementById('cfg-ddos-syn').value = cfg.security?.ddos?.syn_flood_ratio_threshold ?? 0.85;
+    document.getElementById('cfg-ddos-udp').value = cfg.security?.ddos?.udp_flood_pps_threshold ?? 50000;
+    document.getElementById('cfg-ddos-dns').value = cfg.security?.ddos?.dns_amplification_threshold_pps ?? 20000;
+    document.getElementById('cfg-ddos-icmp').value = cfg.security?.ddos?.icmp_flood_pps_threshold ?? 15000;
+    document.getElementById('cfg-anom-z').value = cfg.security?.anomaly?.z_score_threshold ?? 3.0;
+    document.getElementById('cfg-webhook-url').value = cfg.alerting?.dispatch_webhook ?? '';
+    document.getElementById('cfg-email-notif').checked = !!cfg.alerting?.email_notifications;
+    document.getElementById('cfg-slack-notif').checked = !!cfg.alerting?.slack_notifications;
+    document.getElementById('cfg-sim-seed').checked = !!cfg.simulation?.seed_on_empty_db;
+    document.getElementById('cfg-sim-ticker').checked = !!cfg.simulation?.live_ticker_enabled;
+  } catch (e) {
+    console.error('Failed to load admin config:', e);
+  }
+}
+
+async function saveAdminConfig() {
+  const notice = document.getElementById('admin-config-notice');
+  if (notice) notice.classList.add('hidden');
+  const payload = {
+    server: {
+      host: document.getElementById('cfg-server-host').value.trim(),
+      api_port: parseInt(document.getElementById('cfg-server-port').value, 10)
+    },
+    listeners: {
+      netflow_v5: { enabled: true, port: parseInt(document.getElementById('cfg-port-nf5').value, 10), buffer_size: 65535 },
+      netflow_v9: { enabled: true, port: parseInt(document.getElementById('cfg-port-nf9').value, 10), buffer_size: 65535 },
+      ipfix: { enabled: true, port: parseInt(document.getElementById('cfg-port-ipfix').value, 10), buffer_size: 65535 },
+      sflow: { enabled: true, port: parseInt(document.getElementById('cfg-port-sflow').value, 10), buffer_size: 65535 }
+    },
+    storage: {
+      duckdb: { path: 'data/aegisflow.duckdb', threads: parseInt(document.getElementById('cfg-db-threads').value, 10) },
+      batch_size: parseInt(document.getElementById('cfg-batch-size').value, 10),
+      raw_retention_hours: parseInt(document.getElementById('cfg-raw-hours').value, 10),
+      retention_days: parseInt(document.getElementById('cfg-agg-days').value, 10)
+    },
+    enrichment: {
+      default_snmp_community: document.getElementById('cfg-snmp-comm').value.trim()
+    },
+    security: {
+      ddos: {
+        volumetric_threshold_mbps: parseFloat(document.getElementById('cfg-ddos-mbps').value),
+        syn_flood_ratio_threshold: parseFloat(document.getElementById('cfg-ddos-syn').value),
+        udp_flood_pps_threshold: parseInt(document.getElementById('cfg-ddos-udp').value, 10),
+        dns_amplification_threshold_pps: parseInt(document.getElementById('cfg-ddos-dns').value, 10),
+        icmp_flood_pps_threshold: parseInt(document.getElementById('cfg-ddos-icmp').value, 10)
+      },
+      anomaly: {
+        z_score_threshold: parseFloat(document.getElementById('cfg-anom-z').value)
+      }
+    },
+    alerting: {
+      dispatch_webhook: document.getElementById('cfg-webhook-url').value.trim(),
+      email_notifications: !!document.getElementById('cfg-email-notif').checked,
+      slack_notifications: !!document.getElementById('cfg-slack-notif').checked
+    },
+    simulation: {
+      seed_on_empty_db: !!document.getElementById('cfg-sim-seed').checked,
+      live_ticker_enabled: !!document.getElementById('cfg-sim-ticker').checked
+    }
+  };
+  try {
+    const res = await fetch('/api/v1/admin/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ config: payload })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || 'Failed to save configuration', 'error');
+      return;
+    }
+    showToast('System configuration saved', 'success');
+    if (data.restart_required && notice) {
+      notice.innerText = 'Saved! Server bind host or UDP collector ports were changed — restart the AegisFlow service for those changes to take effect.';
+      notice.classList.remove('hidden');
+    }
+  } catch (e) {
+    showToast('Failed to save configuration', 'error');
+  }
 }
