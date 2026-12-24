@@ -5,6 +5,7 @@ High-throughput vectorized analytical engine capable of processing millions of f
 
 import duckdb
 import os
+import socket
 import time
 import datetime
 import threading
@@ -12,6 +13,20 @@ import logging
 from contextlib import contextmanager
 from typing import List, Dict, Any, Optional
 from storage.engine import BaseStorageEngine
+
+
+def _normalize_dst_prefix(ip_str: str) -> str:
+    """Fast C-level prefix normalization: /24 for IPv4, canonical /48 for IPv6."""
+    s = str(ip_str or "").strip()
+    if ":" in s:
+        try:
+            raw = socket.inet_pton(socket.AF_INET6, s.split("/", 1)[0])
+            return socket.inet_ntop(socket.AF_INET6, raw[:6] + b"\x00" * 10) + "/48"
+        except OSError:
+            return s
+    if s.count(".") == 3:
+        return s.rsplit(".", 1)[0] + ".0/24"
+    return s
 
 
 def _to_utc_naive(ts: Any) -> datetime.datetime:
@@ -72,6 +87,110 @@ class DuckDBStorageEngine(BaseStorageEngine):
             pass
         if not read_only:
             self._init_schema()
+        self._init_macros()
+
+    _MACRO_DEFS = """
+        CREATE OR REPLACE {scope}MACRO ipv6_expand(ip) AS (
+            CASE WHEN strpos(ip, ':') = 0 THEN NULL
+            WHEN strpos(ip, '::') = 0 THEN lower(ip)
+            ELSE (
+                WITH p AS (
+                    SELECT
+                        split_part(lower(ip), '::', 1) AS ls,
+                        split_part(lower(ip), '::', 2) AS rs
+                ), c AS (
+                    SELECT
+                        ls, rs,
+                        CASE WHEN ls = '' THEN 0 ELSE len(ls) - len(replace(ls, ':', '')) + 1 END AS lc,
+                        CASE WHEN rs = '' THEN 0 ELSE len(rs) - len(replace(rs, ':', '')) + 1 END AS rc
+                    FROM p
+                )
+                SELECT trim(
+                    (CASE WHEN ls = '' THEN '' ELSE ls || ':' END) ||
+                    repeat('0:', GREATEST(0, 8 - lc - rc)) ||
+                    rs,
+                    ':'
+                ) FROM c
+            ) END
+        );
+        CREATE OR REPLACE {scope}MACRO ipv6_hex32(ip) AS (
+            CASE WHEN strpos(ip, ':') = 0 THEN NULL
+            ELSE (
+                SELECT
+                    lpad(split_part(e, ':', 1), 4, '0') ||
+                    lpad(split_part(e, ':', 2), 4, '0') ||
+                    lpad(split_part(e, ':', 3), 4, '0') ||
+                    lpad(split_part(e, ':', 4), 4, '0') ||
+                    lpad(split_part(e, ':', 5), 4, '0') ||
+                    lpad(split_part(e, ':', 6), 4, '0') ||
+                    lpad(split_part(e, ':', 7), 4, '0') ||
+                    lpad(split_part(e, ':', 8), 4, '0')
+                FROM (SELECT ipv6_expand(split_part(ip, '/', 1)) AS e)
+            ) END
+        );
+        CREATE OR REPLACE {scope}MACRO ipv6_prefix48(ip) AS (
+            CASE WHEN strpos(ip, ':') = 0 THEN NULL
+            ELSE (
+                SELECT
+                    CASE
+                        WHEN h1 = '0' AND h2 = '0' AND h3 = '0' THEN '::/48'
+                        WHEN h2 = '0' AND h3 = '0' THEN h1 || '::/48'
+                        WHEN h3 = '0' THEN h1 || ':' || h2 || '::/48'
+                        ELSE h1 || ':' || h2 || ':' || h3 || '::/48'
+                    END
+                FROM (
+                    SELECT
+                        coalesce(nullif(ltrim(split_part(e, ':', 1), '0'), ''), '0') AS h1,
+                        coalesce(nullif(ltrim(split_part(e, ':', 2), '0'), ''), '0') AS h2,
+                        coalesce(nullif(ltrim(split_part(e, ':', 3), '0'), ''), '0') AS h3
+                    FROM (SELECT ipv6_expand(split_part(ip, '/', 1)) AS e)
+                )
+            ) END
+        );
+        CREATE OR REPLACE {scope}MACRO ipv6_prefix32(ip) AS (
+            CASE WHEN strpos(ip, ':') = 0 THEN NULL
+            ELSE (
+                SELECT
+                    CASE
+                        WHEN h1 = '0' AND h2 = '0' THEN '::/32'
+                        WHEN h2 = '0' THEN h1 || '::/32'
+                        ELSE h1 || ':' || h2 || '::/32'
+                    END
+                FROM (
+                    SELECT
+                        coalesce(nullif(ltrim(split_part(e, ':', 1), '0'), ''), '0') AS h1,
+                        coalesce(nullif(ltrim(split_part(e, ':', 2), '0'), ''), '0') AS h2
+                    FROM (SELECT ipv6_expand(split_part(ip, '/', 1)) AS e)
+                )
+            ) END
+        );
+        CREATE OR REPLACE {scope}MACRO ip_prefix_default(ip) AS (
+            CASE
+                WHEN strpos(ip, ':') > 0 THEN ipv6_prefix48(ip)
+                WHEN strpos(ip, '.') > 0 THEN split_part(ip, '.', 1) || '.' || split_part(ip, '.', 2) || '.' || split_part(ip, '.', 3) || '.0/24'
+                ELSE ip
+            END
+        );
+        CREATE OR REPLACE {scope}MACRO ip_prefix_supernet(ip) AS (
+            CASE
+                WHEN strpos(ip, ':') > 0 THEN ipv6_prefix32(ip)
+                WHEN strpos(ip, '.') > 0 THEN split_part(ip, '.', 1) || '.' || split_part(ip, '.', 2) || '.0.0/16'
+                ELSE ip
+            END
+        );
+        CREATE OR REPLACE {scope}MACRO ip_prefix_host(ip) AS (
+            CASE
+                WHEN strpos(ip, ':') > 0 THEN split_part(ip, '/', 1) || '/128'
+                ELSE split_part(ip, '/', 1) || '/32'
+            END
+        );
+    """
+
+    def _init_macros(self):
+        """Registers zero-lambda dual-stack IPv4/IPv6 SQL macros (persisted in main for RW, TEMP for RO)."""
+        with self.lock:
+            scope = "TEMP " if self.read_only else ""
+            self.con.execute(self._MACRO_DEFS.format(scope=scope))
 
     def _init_schema(self):
         with self.lock:
@@ -333,7 +452,7 @@ class DuckDBStorageEngine(BaseStorageEngine):
             ])
 
             bucket_1m = ts.replace(second=0, microsecond=0)
-            dst_p24 = (dst_ip.rsplit(".", 1)[0] + ".0/24") if dst_ip.count(".") == 3 else dst_ip
+            dst_p24 = _normalize_dst_prefix(dst_ip)
             agg_key = (
                 bucket_1m, dev_id, in_ifindex, out_ifindex,
                 src_as, dst_as, dst_p24, application, flow_direction
@@ -443,6 +562,8 @@ class DuckDBStorageEngine(BaseStorageEngine):
             cur = None
             try:
                 cur = self.con.cursor()
+                if self.read_only and ("ipv6_" in sql or "ip_prefix_" in sql):
+                    cur.execute(self._MACRO_DEFS.format(scope="TEMP "))
                 if params:
                     cur.execute(sql, params)
                 else:

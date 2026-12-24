@@ -3,6 +3,25 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.11.0] - 2026-12-24
+
+### Added & Improved
+- **Dual-Stack IPv4 + IPv6 Collectors (`collector/netflow_v9.py`, `collector/ipfix.py`, `collector/sflow_v5.py`)**:
+  - Added full RFC 3954 / RFC 5102 IPv6 field decoding (`SRC_ADDR=27`, `DST_ADDR=28`, `SRC_MASK=29`, `DST_MASK=30`, `IP_VERSION=60`, `NEXT_HOP=62`, `BGP_NEXT_HOP=63`) in NetFlow v9 and IPFIX (including `::` next-hop normalization).
+  - Added sFlow v5 raw Ethernet IPv6 (`0x86DD`) decoding with single/QinQ VLAN (`0x8100`/`0x88A8`) traversal and IPv6 extension header skipping (Hop-by-Hop `0`, Routing `43`, Fragment `44`, Destination Options `60`).
+- **IPv6 Enrichment (`enrichment/rfc1918.py`, `enrichment/geoip.py`, `enrichment/application.py`)**:
+  - Classified IPv6 internal ranges (`fc00::/7` ULA, `fe80::/10` link-local, `::1/128`) for East-West vs North-South detection.
+  - Added major IPv6 Cloud/CDN/Internal prefixes (Google, Cloudflare, Meta, Akamai, Fastly, AWS, Azure, Netflix, Apple, ULA/link-local) and RIR fallback regions (`2400::/12` APAC, `2600::/12` ARIN, `2a00::/12` RIPE, `2800::/12` LACNIC, `2c00::/12` AFRINIC), partitioned by IP version.
+  - Added `ICMPv6` (protocol `58`) classification in `classify_application()`.
+- **IPv6 `/48` Aggregation & Zero-Lambda DuckDB Macros (`storage/duckdb_driver.py`)**:
+  - Normalized IPv6 destination prefixes to canonical `/48` (and IPv4 to `/24`) in `flows_1m_agg.dst_prefix24` with zero schema changes required on existing databases.
+  - Registered zero-lambda DuckDB SQL macros (`ipv6_expand`, `ipv6_hex32`, `ipv6_prefix48`, `ipv6_prefix32`, `ip_prefix_default`, `ip_prefix_supernet`, `ip_prefix_host`) persisted in `main` for read-write engines and installed as `TEMP` macros on cursors for read-only connections.
+- **Dual-Stack Analytics, API & UI (`analytics/pattern_engine.py`, `analytics/top_talkers.py`, `api/main.py`, `ui/index.html`, `ui/js/app.js`, `ui/sw.js`)**:
+  - Added NULL-safe `TRY_CAST` IPv4 conversion and dual-stack `cidr_to_sql_clause()` / `ip_version` filtering across `analyze_pattern()`, `_build_dynamic_multiview()`, `get_multi_parameter_flows()`, and `get_subnet_history()` (supporting `/48` and `/32` IPv6 aggregates via `flows_1m_agg`, plus `/128` host fallback via `raw_flows`).
+  - Added single-scan IPv4 vs IPv6 bandwidth & flow breakdown (`ipv4_mbps`, `ipv6_mbps`, `ipv4_pct`, `ipv6_pct`, `ipv6_flows`) to `TopTalkersAnalyzer.get_overview_kpis()` and `#kpi-ip-split` on the Overview KPI card.
+  - Added `ip_version` parameter to `GET /api/v1/raw-flows`, `#pat-ip-version` filter (`All`, `IPv4 Only`, `IPv6 Only`) in Pattern Studio, dual-stack `/24·/48` / `/16·/32` / `/32·/128` granularity labels, `ICMPv6` display, and `v6` badges.
+  - Version-busted static assets to `?v=2.11.0` and updated PWA cache to `aegisflow-pwa-v2.11.0`.
+
 ## [2.10.2] - 2026-12-17
 
 ### Fixed & Improved

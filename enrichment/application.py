@@ -80,6 +80,8 @@ def classify_application(protocol: int, src_port: int, dst_port: int) -> tuple[s
         return (f"UDP/{dst_port}", "Generic UDP")
     elif protocol == 1:
         return ("ICMP", "Network Infrastructure")
+    elif protocol == 58:
+        return ("ICMPv6", "Network Infrastructure")
     elif protocol == 47:
         return ("GRE", "Tunnel")
     elif protocol == 50:

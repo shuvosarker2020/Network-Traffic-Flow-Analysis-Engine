@@ -31,8 +31,15 @@ FIELD_LAST_SWITCHED = 21
 FIELD_FIRST_SWITCHED = 22
 FIELD_OUT_BYTES = 23
 FIELD_OUT_PKTS = 24
+FIELD_IPV6_SRC_ADDR = 27
+FIELD_IPV6_DST_ADDR = 28
+FIELD_IPV6_SRC_MASK = 29
+FIELD_IPV6_DST_MASK = 30
 FIELD_SAMPLING_INTERVAL = 34
 FIELD_FLOW_SAMPLER_RANDOM_INTERVAL = 50
+FIELD_IP_PROTOCOL_VERSION = 60
+FIELD_IPV6_NEXT_HOP = 62
+FIELD_BGP_IPV6_NEXT_HOP = 63
 
 class NetFlowV9TemplateStore:
     def __init__(self):
@@ -158,6 +165,7 @@ def parse_netflow_v9(data: bytes, exporter_ip: str) -> Tuple[Dict[str, Any], Lis
                         parsed_rec = {
                             "exporter_ip": exporter_ip,
                             "version": 9,
+                            "ip_version": 4,
                             "timestamp": unix_secs if unix_secs > 0 else int(time.time()),
                             "src_ip": "0.0.0.0",
                             "dst_ip": "0.0.0.0",
@@ -191,6 +199,17 @@ def parse_netflow_v9(data: bytes, exporter_ip: str) -> Tuple[Dict[str, Any], Lis
                                 parsed_rec["dst_ip"] = socket.inet_ntoa(f_bytes)
                             elif f_type == FIELD_IPV4_NEXT_HOP and f_len == 4:
                                 parsed_rec["next_hop"] = socket.inet_ntoa(f_bytes)
+                            elif f_type == FIELD_IPV6_SRC_ADDR and f_len == 16:
+                                parsed_rec["src_ip"] = socket.inet_ntop(socket.AF_INET6, f_bytes)
+                                parsed_rec["ip_version"] = 6
+                            elif f_type == FIELD_IPV6_DST_ADDR and f_len == 16:
+                                parsed_rec["dst_ip"] = socket.inet_ntop(socket.AF_INET6, f_bytes)
+                                parsed_rec["ip_version"] = 6
+                            elif f_type in (FIELD_IPV6_NEXT_HOP, FIELD_BGP_IPV6_NEXT_HOP) and f_len == 16:
+                                parsed_rec["next_hop"] = socket.inet_ntop(socket.AF_INET6, f_bytes)
+                            elif f_type == FIELD_IP_PROTOCOL_VERSION and f_len == 1:
+                                if f_bytes[0] in (4, 6):
+                                    parsed_rec["ip_version"] = f_bytes[0]
                             elif f_type == FIELD_L4_SRC_PORT and f_len == 2:
                                 parsed_rec["src_port"] = struct.unpack("!H", f_bytes)[0]
                             elif f_type == FIELD_L4_DST_PORT and f_len == 2:
@@ -233,6 +252,9 @@ def parse_netflow_v9(data: bytes, exporter_ip: str) -> Tuple[Dict[str, Any], Lis
                                 if rate > 1:
                                     parsed_rec["sampling_rate"] = rate
                                     template_store.set_sampler_rate(exporter_ip, rate)
+
+                        if parsed_rec["ip_version"] == 6 and parsed_rec["next_hop"] == "0.0.0.0":
+                            parsed_rec["next_hop"] = "::"
 
                         if parsed_rec["sampling_rate"] <= 1:
                             parsed_rec["sampling_rate"] = template_store.get_sampler_rate(exporter_ip)

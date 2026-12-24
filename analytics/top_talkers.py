@@ -28,11 +28,15 @@ class TopTalkersAnalyzer:
         cnt_expr = "COALESCE(SUM(flow_count), 0)" if use_agg else "COUNT(*)"
         uniq_src_expr = "APPROX_COUNT_DISTINCT(src_as)" if use_agg else "APPROX_COUNT_DISTINCT(src_ip)"
         uniq_dst_expr = "APPROX_COUNT_DISTINCT(dst_prefix24)" if use_agg else "APPROX_COUNT_DISTINCT(dst_ip)"
+        ip_col = "dst_prefix24" if use_agg else "dst_ip"
+        flow_unit = "flow_count" if use_agg else "1"
         sql = f"""
         SELECT 
             COALESCE(SUM(bytes), 0) AS total_bytes,
             COALESCE(SUM(packets), 0) AS total_packets,
             {cnt_expr} AS total_flows,
+            COALESCE(SUM(CASE WHEN strpos({ip_col}, ':') > 0 THEN bytes ELSE 0 END), 0) AS ipv6_bytes,
+            COALESCE(SUM(CASE WHEN strpos({ip_col}, ':') > 0 THEN {flow_unit} ELSE 0 END), 0) AS ipv6_flows,
             COUNT(DISTINCT device_id) AS active_devices,
             {uniq_src_expr} AS unique_sources,
             {uniq_dst_expr} AS unique_destinations,
@@ -42,9 +46,16 @@ class TopTalkersAnalyzer:
         """
         rows = self.storage.query(sql)
         res = rows[0] if rows else {}
-        total_bytes = res.get("total_bytes", 0)
+        total_bytes = int(res.get("total_bytes") or 0)
+        ipv6_bytes = int(res.get("ipv6_bytes") or 0)
+        ipv4_bytes = max(0, total_bytes - ipv6_bytes)
+        ipv6_flows = int(res.get("ipv6_flows") or 0)
         duration_sec = max(60.0, float(res.get("span_sec") or max_sec))
         avg_bps = (total_bytes * 8) / duration_sec
+        ipv4_bps = (ipv4_bytes * 8) / duration_sec
+        ipv6_bps = (ipv6_bytes * 8) / duration_sec
+        ipv6_pct = round((ipv6_bytes / total_bytes) * 100.0, 2) if total_bytes > 0 else 0.0
+        ipv4_pct = round(100.0 - ipv6_pct, 2) if total_bytes > 0 else 0.0
         avg_pps = res.get("total_packets", 0) / duration_sec
 
         return {
@@ -54,6 +65,11 @@ class TopTalkersAnalyzer:
             "total_flows": res.get("total_flows", 0),
             "avg_mbps": round(avg_bps / 1_000_000, 2),
             "avg_gbps": round(avg_bps / 1_000_000_000, 3),
+            "ipv4_mbps": round(ipv4_bps / 1_000_000, 2),
+            "ipv6_mbps": round(ipv6_bps / 1_000_000, 2),
+            "ipv4_pct": ipv4_pct,
+            "ipv6_pct": ipv6_pct,
+            "ipv6_flows": ipv6_flows,
             "avg_pps": int(avg_pps),
             "active_devices": res.get("active_devices", 0),
             "unique_sources": res.get("unique_sources", 0),

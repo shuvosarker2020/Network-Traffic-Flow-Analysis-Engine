@@ -86,7 +86,7 @@ document.addEventListener('visibilitychange', () => {
 const UI_STATE_KEY = 'aegisflow_ui_state_v1';
 const PERSISTED_INPUT_IDS = [
   'pat-src-as', 'pat-dst-as', 'pat-src-country', 'pat-dst-country',
-  'pat-src-prefix', 'pat-dst-prefix', 'pat-prefix-mask', 'pat-min-mbps', 'pat-in-if',
+  'pat-src-prefix', 'pat-dst-prefix', 'pat-prefix-mask', 'pat-ip-version', 'pat-min-mbps', 'pat-in-if',
   'pat-device', 'pat-device-name', 'pat-if-desc', 'pat-app', 'pat-dscp',
   'pat-direction', 'pat-upstream', 'pat-service', 'pat-time',
   'pat-start-datetime', 'pat-end-datetime',
@@ -283,6 +283,15 @@ function updateKpis(kpi) {
   if (!kpi) return;
   const gbps = (kpi.avg_gbps || 0).toFixed(2);
   document.getElementById('kpi-mbps').innerText = `${gbps} Gbps`;
+  const splitEl = document.getElementById('kpi-ip-split');
+  if (splitEl) {
+    const v4Pct = Number(kpi.ipv4_pct ?? 0).toFixed(1);
+    const v6Pct = Number(kpi.ipv6_pct ?? 0).toFixed(1);
+    const v4G = (Number(kpi.ipv4_mbps || 0) / 1000).toFixed(2);
+    const v6G = (Number(kpi.ipv6_mbps || 0) / 1000).toFixed(2);
+    const v6Cls = Number(kpi.ipv6_mbps || 0) > 0 ? 'text-purple-400 font-semibold' : 'text-slate-500';
+    splitEl.innerHTML = `<span class="text-cyan-400">v4</span> ${v4Pct}% (${v4G}G) · <span class="${v6Cls}">v6 ${v6Pct}% (${v6G}G)</span>`;
+  }
   document.getElementById('kpi-pps').innerText = `${Math.round((kpi.avg_pps || 0) / 1000)} kpps`;
   document.getElementById('kpi-flows').innerText = (kpi.total_flows || 0).toLocaleString();
   document.getElementById('kpi-devices').innerText = (kpi.active_devices || 0).toLocaleString();
@@ -1159,7 +1168,7 @@ async function queryRawFlows() {
         <td class="py-2 text-slate-400">${f.src_as_name || 'AS'}</td>
         <td class="py-2 text-blue-400 font-semibold">${f.dst_ip}</td>
         <td class="py-2 text-slate-400">${f.dst_as_name || 'AS'}</td>
-        <td class="py-2 text-slate-300">${f.protocol === 6 ? 'TCP' : (f.protocol === 17 ? 'UDP' : 'ICMP')}</td>
+        <td class="py-2 text-slate-300">${f.protocol === 6 ? 'TCP' : (f.protocol === 17 ? 'UDP' : (f.protocol === 58 ? 'ICMPv6' : (f.protocol === 1 ? 'ICMP' : `P/${f.protocol}`)))}</td>
         <td class="py-2 text-slate-400">${f.dst_port}</td>
         <td class="py-2 text-slate-200"><span class="px-1.5 py-0.5 rounded bg-slate-800 text-[10px]">${f.application}</span></td>
         <td class="py-2 text-slate-400">${f.dscp_name}</td>
@@ -1330,9 +1339,11 @@ function renderPatternTable(rows) {
   tbody.innerHTML = rows.map(r => {
     const isLongTail = String(r.dst_prefix || '').startsWith('Other ');
     const safePfx = String(r.dst_prefix || '').replace(/'/g, "\\'");
+    const isV6 = String(r.dst_prefix || '').includes(':');
+    const v6Tag = isV6 ? `<span class="px-1 py-0.2 rounded bg-purple-600/30 text-purple-200 text-[9px] font-bold">v6</span>` : '';
     const pfxCell = isLongTail
       ? `<span class="text-slate-400">${r.dst_prefix}</span>`
-      : `<button onclick="openSubnetHistoryModal('${safePfx}')" class="px-2 py-0.5 rounded bg-purple-500/15 hover:bg-purple-500/30 border border-purple-500/30 text-purple-300 hover:text-purple-200 font-semibold inline-flex items-center space-x-1 transition" title="View historical BW utilization for ${r.dst_prefix}"><i class="fa-solid fa-chart-area text-[10px]"></i><span>${r.dst_prefix}</span></button>`;
+      : `<button onclick="openSubnetHistoryModal('${safePfx}')" class="px-2 py-0.5 rounded bg-purple-500/15 hover:bg-purple-500/30 border border-purple-500/30 text-purple-300 hover:text-purple-200 font-semibold inline-flex items-center space-x-1 transition" title="View historical BW utilization for ${r.dst_prefix}"><i class="fa-solid fa-chart-area text-[10px]"></i><span>${r.dst_prefix}</span>${v6Tag}</button>`;
     return `
     <tr class="hover:bg-slate-800/40 transition">
       <td class="py-2.5 px-3 text-slate-500 font-mono text-[11px]">${r.rank}</td>
@@ -1513,6 +1524,7 @@ async function executePatternQuery() {
     src_prefix: document.getElementById('pat-src-prefix').value || null,
     dst_prefix: document.getElementById('pat-dst-prefix').value || null,
     prefix_mask: parseInt(document.getElementById('pat-prefix-mask')?.value || '24', 10),
+    ip_version: document.getElementById('pat-ip-version')?.value || null,
     min_prefix_mbps: parseFloat(document.getElementById('pat-min-mbps')?.value ?? '100'),
     in_if_name: document.getElementById('pat-in-if').value || null,
     device_id: document.getElementById('pat-device').value || null,
@@ -1639,7 +1651,7 @@ async function executePatternQuery() {
           <td class="py-2 text-cyan-400 font-bold">${c.src_ip} <span class="text-slate-400 text-[10px]">(${c.src_country} · ${c.src_as_name})</span></td>
           <td class="py-2 text-blue-400 font-bold">${c.dst_ip} <span class="text-slate-400 text-[10px]">(${c.dst_country} · ${c.dst_as_name})</span></td>
           <td class="py-2 text-slate-300"><span class="px-2 py-0.5 rounded bg-slate-800 text-[10px] border border-slate-700">${c.application}</span></td>
-          <td class="py-2 text-slate-400">${c.protocol === 6 ? 'TCP' : 'UDP'}/${c.dst_port}</td>
+          <td class="py-2 text-slate-400">${c.protocol === 6 ? 'TCP' : (c.protocol === 17 ? 'UDP' : (c.protocol === 58 ? 'ICMPv6' : (c.protocol === 1 ? 'ICMP' : `P/${c.protocol}`)))}/${c.dst_port}</td>
           <td class="py-2"><span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">${c.flow_direction}</span></td>
           <td class="py-2 text-right text-emerald-400 font-bold">${c.mbps} Mbps</td>
         </tr>
@@ -1662,6 +1674,7 @@ function resetPatternFilterFields() {
   document.getElementById('pat-src-prefix').value = '';
   document.getElementById('pat-dst-prefix').value = '';
   if (document.getElementById('pat-prefix-mask')) document.getElementById('pat-prefix-mask').value = '24';
+  if (document.getElementById('pat-ip-version')) document.getElementById('pat-ip-version').value = '';
   if (document.getElementById('pat-min-mbps')) document.getElementById('pat-min-mbps').value = '100';
   document.getElementById('pat-in-if').value = '';
   document.getElementById('pat-device').value = '';
@@ -1812,6 +1825,7 @@ function updateDrilldownBanner() {
     ['Interface', 'pat-in-if'],
     ['ifAlias', 'pat-if-desc'],
     ['App', 'pat-app'],
+    ['IP Ver', 'pat-ip-version'],
   ];
   const active = fields
     .map(([label, id]) => ({ label, id, val: document.getElementById(id)?.value.trim() || '' }))
@@ -1962,6 +1976,7 @@ async function executePatternComparison() {
     dst_country: document.getElementById('pat-dst-country')?.value || null,
     src_prefix: document.getElementById('pat-src-prefix')?.value || null,
     dst_prefix: document.getElementById('pat-dst-prefix')?.value || null,
+    ip_version: document.getElementById('pat-ip-version')?.value || null,
     in_if_name: document.getElementById('pat-in-if')?.value || null,
     device_id: document.getElementById('pat-device')?.value || null,
     application: document.getElementById('pat-app')?.value || null,
@@ -3531,6 +3546,7 @@ function renderCombinedEntitiesTable(items) {
   tbody.innerHTML = items.map(item => {
     const val = isSrc ? (item.src_entity || '') : (item.dst_prefix || '');
     const safeVal = String(val).replace(/'/g, "\\'");
+    const v6Badge = (!isSrc && String(val).includes(':')) ? ' <span class="px-1 rounded bg-purple-600/30 text-purple-200 text-[9px] font-bold">v6</span>' : '';
     const actionBtns = isSrc
       ? `<button onclick="drilldownFromCombinedModal('pat-src-as', '${safeVal}')" class="px-2 py-0.5 rounded bg-cyan-600/20 hover:bg-cyan-600/40 text-cyan-300 border border-cyan-500/40 text-[10px] font-sans font-semibold">Filter Sankey</button>`
       : `<div class="inline-flex items-center space-x-1">
@@ -3540,7 +3556,7 @@ function renderCombinedEntitiesTable(items) {
     return `
       <tr class="hover:bg-slate-800/50 transition">
         <td class="py-2 px-3 text-slate-500">${item.rank}</td>
-        <td class="py-2 px-3 ${isSrc ? 'text-cyan-400' : 'text-purple-400'} font-bold">${val}</td>
+        <td class="py-2 px-3 ${isSrc ? 'text-cyan-400' : 'text-purple-400'} font-bold">${val}${v6Badge}</td>
         <td class="py-2 px-3 text-slate-200">${item.device_name || '-'}</td>
         <td class="py-2 px-3 text-slate-300 truncate max-w-xs">${item.if_label || '-'}</td>
         <td class="py-2 px-3 text-right text-cyan-400 font-bold">${Number(item.mbps || 0).toLocaleString()} Mbps</td>

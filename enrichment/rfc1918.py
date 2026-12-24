@@ -13,10 +13,17 @@ RFC1918_NETWORKS = [
     ipaddress.ip_network("127.0.0.0/8"),
 ]
 
+IPV6_INTERNAL_NETWORKS = [
+    ipaddress.ip_network("fc00::/7"),   # Unique Local Address (ULA)
+    ipaddress.ip_network("fe80::/10"),  # Link-Local Unicast
+    ipaddress.ip_network("::1/128"),    # Loopback
+]
+
 def is_internal_ip(ip_str: str) -> bool:
     try:
         ip = ipaddress.ip_address(ip_str)
-        return any(ip in net for net in RFC1918_NETWORKS)
+        nets = IPV6_INTERNAL_NETWORKS if ip.version == 6 else RFC1918_NETWORKS
+        return any(ip in net for net in nets)
     except ValueError:
         return False
 

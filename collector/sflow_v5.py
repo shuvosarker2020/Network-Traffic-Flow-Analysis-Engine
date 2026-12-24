@@ -101,9 +101,10 @@ def parse_sflow_v5(data: bytes, exporter_ip: str) -> Tuple[Dict[str, Any], List[
                     if len(hdr_bytes) >= 14:
                         eth_proto = struct.unpack("!H", hdr_bytes[12:14])[0]
                         ip_offset = 14
-                        if eth_proto == 0x8100: # 802.1Q VLAN
-                            eth_proto = struct.unpack("!H", hdr_bytes[16:18])[0]
-                            ip_offset = 18
+                        # Support single 802.1Q (0x8100) and QinQ 802.1ad (0x88A8) VLAN tags
+                        while eth_proto in (0x8100, 0x88A8) and len(hdr_bytes) >= ip_offset + 4:
+                            eth_proto = struct.unpack("!H", hdr_bytes[ip_offset + 2 : ip_offset + 4])[0]
+                            ip_offset += 4
 
                         # IPv4 (0x0800)
                         if eth_proto == 0x0800 and len(hdr_bytes) >= ip_offset + 20:
@@ -135,6 +136,7 @@ def parse_sflow_v5(data: bytes, exporter_ip: str) -> Tuple[Dict[str, Any], List[
                             records.append({
                                 "exporter_ip": agent_ip,
                                 "version": 50, # sFlow v5 indicator
+                                "ip_version": 4,
                                 "timestamp": now_ts,
                                 "src_ip": src_ip,
                                 "dst_ip": dst_ip,
@@ -144,6 +146,67 @@ def parse_sflow_v5(data: bytes, exporter_ip: str) -> Tuple[Dict[str, Any], List[
                                 "protocol": protocol,
                                 "tcp_flags": tcp_flags,
                                 "tos": tos,
+                                "dscp": dscp,
+                                "in_ifindex": in_if,
+                                "out_ifindex": out_if,
+                                "packets": scaled_packets,
+                                "bytes": scaled_bytes,
+                                "raw_packets": 1,
+                                "raw_bytes": frame_len,
+                                "sampling_rate": sampling_rate,
+                                "src_as": 0,
+                                "dst_as": 0,
+                                "duration_ms": 0
+                            })
+
+                        # IPv6 (0x86DD)
+                        elif eth_proto == 0x86DD and len(hdr_bytes) >= ip_offset + 40:
+                            ip_hdr = hdr_bytes[ip_offset : ip_offset + 40]
+                            traffic_class = ((ip_hdr[0] & 0x0F) << 4) | ((ip_hdr[1] & 0xF0) >> 4)
+                            dscp = (traffic_class >> 2) & 0x3F
+                            protocol = ip_hdr[6]
+                            src_ip = socket.inet_ntop(socket.AF_INET6, ip_hdr[8:24])
+                            dst_ip = socket.inet_ntop(socket.AF_INET6, ip_hdr[24:40])
+
+                            # Skip common IPv6 extension headers (Hop-by-Hop, Routing, Fragment, Destination Options)
+                            l4_offset = ip_offset + 40
+                            for _ in range(4):
+                                if protocol in (0, 43, 60) and len(hdr_bytes) >= l4_offset + 2:
+                                    next_hdr = hdr_bytes[l4_offset]
+                                    ext_len = (hdr_bytes[l4_offset + 1] + 1) * 8
+                                    protocol = next_hdr
+                                    l4_offset += ext_len
+                                elif protocol == 44 and len(hdr_bytes) >= l4_offset + 8:
+                                    protocol = hdr_bytes[l4_offset]
+                                    l4_offset += 8
+                                else:
+                                    break
+
+                            src_port = 0
+                            dst_port = 0
+                            tcp_flags = 0
+                            if protocol == 6 and len(hdr_bytes) >= l4_offset + 14: # TCP
+                                src_port, dst_port = struct.unpack("!HH", hdr_bytes[l4_offset : l4_offset + 4])
+                                tcp_flags = hdr_bytes[l4_offset + 13]
+                            elif protocol == 17 and len(hdr_bytes) >= l4_offset + 4: # UDP
+                                src_port, dst_port = struct.unpack("!HH", hdr_bytes[l4_offset : l4_offset + 4])
+
+                            scaled_bytes = frame_len * sampling_rate
+                            scaled_packets = 1 * sampling_rate
+
+                            records.append({
+                                "exporter_ip": agent_ip,
+                                "version": 50,
+                                "ip_version": 6,
+                                "timestamp": now_ts,
+                                "src_ip": src_ip,
+                                "dst_ip": dst_ip,
+                                "next_hop": "::",
+                                "src_port": src_port,
+                                "dst_port": dst_port,
+                                "protocol": protocol,
+                                "tcp_flags": tcp_flags,
+                                "tos": traffic_class,
                                 "dscp": dscp,
                                 "in_ifindex": in_if,
                                 "out_ifindex": out_if,

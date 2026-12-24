@@ -201,6 +201,7 @@
               <i class="fa-solid fa-gauge-high text-cyan-400"></i>
             </div>
             <div class="mt-2 text-2xl font-bold text-white tracking-tight" id="kpi-mbps">-- Gbps</div>
+            <div class="text-[11px] font-mono text-slate-400 mt-1" id="kpi-ip-split">IPv4: -- · IPv6: --</div>
             <div class="text-xs text-slate-400 mt-1 flex items-center space-x-1">
               <span class="text-emerald-400 font-semibold"><i class="fa-solid fa-arrow-trend-up"></i> Live Wire Rate</span>
             </div>
@@ -474,7 +475,7 @@
             <!-- Row 2: Prefix & IP to Interface & Device -->
             <div>
               <label class="block text-slate-400 font-semibold mb-1">Source IP or CIDR Prefix</label>
-              <input type="text" id="pat-src-prefix" placeholder="e.g. 10.0.0.0/16 or 10.0.1.5" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
+              <input type="text" id="pat-src-prefix" placeholder="e.g. 10.0.0.0/16 or 2400:c980::/32" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
             </div>
             <div>
               <label class="block text-slate-400 font-semibold mb-1">Ingress Interface</label>
@@ -482,14 +483,14 @@
             </div>
             <div>
               <label class="block text-slate-400 font-semibold mb-1">Destination IP or CIDR Prefix</label>
-              <input type="text" id="pat-dst-prefix" placeholder="e.g. 8.8.8.0/24 or 1.1.1.1/32" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
+              <input type="text" id="pat-dst-prefix" placeholder="e.g. 8.8.8.0/24 or 2001:4860::/32" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
             </div>
             <div>
               <label class="block text-slate-400 font-semibold mb-1">Graph Prefix Granularity</label>
               <select id="pat-prefix-mask" onchange="executePatternQuery()" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
-                <option value="24" selected>/24 Subnet (Default)</option>
-                <option value="32">/32 Exact Host IP</option>
-                <option value="16">/16 Supernet</option>
+                <option value="24" selected>/24 IPv4 · /48 IPv6 (Default)</option>
+                <option value="16">/16 IPv4 · /32 IPv6 (Supernet)</option>
+                <option value="32">/32 IPv4 · /128 IPv6 (Exact Host)</option>
               </select>
             </div>
             <div>
@@ -733,6 +734,12 @@
                 </div>
                 <div class="flex flex-wrap items-center gap-2 shrink-0">
                   <button id="btn-combined-prefixes-pill" type="button" onclick="openCombinedEntitiesModal('prefixes')" class="hidden px-2.5 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 font-semibold transition"></button>
+                  <label for="pat-ip-version" class="text-slate-400 font-semibold">IP:</label>
+                  <select id="pat-ip-version" onchange="executePatternQuery()" class="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-purple-300 font-semibold outline-none focus:border-purple-500">
+                    <option value="" selected>All (IPv4 + IPv6)</option>
+                    <option value="4">IPv4 Only</option>
+                    <option value="6">IPv6 Only</option>
+                  </select>
                   <label for="pat-min-mbps" class="text-slate-400 font-semibold">Combine Below:</label>
                   <select id="pat-min-mbps" onchange="executePatternQuery()" class="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-cyan-300 font-semibold outline-none focus:border-cyan-500">
                     <option value="100" selected>&ge; 100 Mbps (Combine &lt; 100M)</option>
@@ -2668,7 +2675,7 @@ interface 100GE1/0/1
   <div id="toast-container" class="fixed bottom-5 right-5 z-50 space-y-2"></div>
 
   <!-- Scripts -->
-  <script src="/static/js/charts.js?v=2.10.2"></script>
-  <script src="/static/js/app.js?v=2.10.2"></script>
+  <script src="/static/js/charts.js?v=2.11.0"></script>
+  <script src="/static/js/app.js?v=2.11.0"></script>
 </body>
 </html>

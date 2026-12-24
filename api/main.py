@@ -684,7 +684,7 @@ def get_device_details(device_id: str):
     }
 
 @app.get("/api/v1/raw-flows")
-def get_raw_flows(limit: int = 50, src_ip: str = None, dst_ip: str = None, protocol: int = None, dscp: int = None, start_time: str = None, end_time: str = None):
+def get_raw_flows(limit: int = 50, src_ip: str = None, dst_ip: str = None, protocol: int = None, dscp: int = None, ip_version: str = None, start_time: str = None, end_time: str = None):
     conditions = ["1=1"]
     if start_time:
         conditions.append(f"timestamp >= CAST('{start_time}' AS TIMESTAMP)")
@@ -698,6 +698,10 @@ def get_raw_flows(limit: int = 50, src_ip: str = None, dst_ip: str = None, proto
         conditions.append(f"protocol = {protocol}")
     if dscp is not None:
         conditions.append(f"dscp = {dscp}")
+    if str(ip_version or "").strip() == "6":
+        conditions.append("(strpos(src_ip, ':') > 0 OR strpos(dst_ip, ':') > 0)")
+    elif str(ip_version or "").strip() == "4":
+        conditions.append("(strpos(src_ip, ':') = 0 AND strpos(dst_ip, ':') = 0)")
 
     where_sql = " AND ".join(conditions)
     sql = f"""

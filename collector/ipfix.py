@@ -25,6 +25,13 @@ IPFIX_EGRESS_INTERFACE = 14
 IPFIX_IP_NEXT_HOP_IPV4_ADDRESS = 15
 IPFIX_BGP_SOURCE_AS_NUMBER = 16
 IPFIX_BGP_DESTINATION_AS_NUMBER = 17
+IPFIX_SOURCE_IPV6_ADDRESS = 27
+IPFIX_DESTINATION_IPV6_ADDRESS = 28
+IPFIX_SOURCE_IPV6_PREFIX_LENGTH = 29
+IPFIX_DESTINATION_IPV6_PREFIX_LENGTH = 30
+IPFIX_IP_VERSION = 60
+IPFIX_IP_NEXT_HOP_IPV6_ADDRESS = 62
+IPFIX_BGP_NEXT_HOP_IPV6_ADDRESS = 63
 IPFIX_FLOW_START_MILLISECONDS = 152
 IPFIX_FLOW_END_MILLISECONDS = 153
 IPFIX_SAMPLING_INTERVAL = 34
@@ -168,6 +175,7 @@ def parse_ipfix(data: bytes, exporter_ip: str) -> Tuple[Dict[str, Any], List[Dic
                         rec = {
                             "exporter_ip": exporter_ip,
                             "version": 10,
+                            "ip_version": 4,
                             "timestamp": export_time if export_time > 0 else int(time.time()),
                             "src_ip": "0.0.0.0",
                             "dst_ip": "0.0.0.0",
@@ -201,6 +209,17 @@ def parse_ipfix(data: bytes, exporter_ip: str) -> Tuple[Dict[str, Any], List[Dic
                                 rec["dst_ip"] = socket.inet_ntoa(chunk)
                             elif ie_id == IPFIX_IP_NEXT_HOP_IPV4_ADDRESS and ie_len == 4:
                                 rec["next_hop"] = socket.inet_ntoa(chunk)
+                            elif ie_id == IPFIX_SOURCE_IPV6_ADDRESS and ie_len == 16:
+                                rec["src_ip"] = socket.inet_ntop(socket.AF_INET6, chunk)
+                                rec["ip_version"] = 6
+                            elif ie_id == IPFIX_DESTINATION_IPV6_ADDRESS and ie_len == 16:
+                                rec["dst_ip"] = socket.inet_ntop(socket.AF_INET6, chunk)
+                                rec["ip_version"] = 6
+                            elif ie_id in (IPFIX_IP_NEXT_HOP_IPV6_ADDRESS, IPFIX_BGP_NEXT_HOP_IPV6_ADDRESS) and ie_len == 16:
+                                rec["next_hop"] = socket.inet_ntop(socket.AF_INET6, chunk)
+                            elif ie_id == IPFIX_IP_VERSION and ie_len == 1:
+                                if chunk[0] in (4, 6):
+                                    rec["ip_version"] = chunk[0]
                             elif ie_id == IPFIX_SOURCE_TRANSPORT_PORT and ie_len == 2:
                                 rec["src_port"] = struct.unpack("!H", chunk)[0]
                             elif ie_id == IPFIX_DESTINATION_TRANSPORT_PORT and ie_len == 2:
@@ -243,6 +262,9 @@ def parse_ipfix(data: bytes, exporter_ip: str) -> Tuple[Dict[str, Any], List[Dic
                                 if rate > 1:
                                     rec["sampling_rate"] = rate
                                     ipfix_store.set_sampler_rate(exporter_ip, rate)
+
+                        if rec["ip_version"] == 6 and rec["next_hop"] == "0.0.0.0":
+                            rec["next_hop"] = "::"
 
                         if rec["sampling_rate"] <= 1:
                             rec["sampling_rate"] = ipfix_store.get_sampler_rate(exporter_ip)

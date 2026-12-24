@@ -16,24 +16,43 @@ from storage.engine import BaseStorageEngine
 from analytics.time_utils import utc_cutoff_sql, utc_now_naive
 
 def cidr_to_int_range(cidr_str: str) -> Optional[tuple[int, int]]:
-    """Converts a CIDR like '10.0.0.0/16' or single IP into (start_int, end_int)."""
+    """Converts an IPv4 CIDR like '10.0.0.0/16' or single IP into (start_int, end_int). Returns None for IPv6."""
     try:
-        if "/" not in cidr_str:
-            net = ipaddress.ip_network(f"{cidr_str.strip()}/32", strict=False)
-        else:
-            net = ipaddress.ip_network(cidr_str.strip(), strict=False)
+        s = cidr_str.strip()
+        net = ipaddress.ip_network(s if "/" in s else f"{s}/32", strict=False)
+        if net.version != 4:
+            return None
         return int(net.network_address), int(net.broadcast_address)
     except Exception:
         return None
 
 def ip_to_int_sql(col_name: str) -> str:
-    """SQL expression in DuckDB converting an IPv4 string to a 32-bit integer."""
+    """Safe SQL expression in DuckDB converting an IPv4 string to a 32-bit integer (NULL-safe for IPv6 rows)."""
     return (
-        f"(split_part({col_name}, '.', 1)::BIGINT * 16777216 + "
-        f"split_part({col_name}, '.', 2)::BIGINT * 65536 + "
-        f"split_part({col_name}, '.', 3)::BIGINT * 256 + "
-        f"split_part({col_name}, '.', 4)::BIGINT)"
+        f"(TRY_CAST(split_part({col_name}, '.', 1) AS BIGINT) * 16777216 + "
+        f"TRY_CAST(split_part({col_name}, '.', 2) AS BIGINT) * 65536 + "
+        f"TRY_CAST(split_part({col_name}, '.', 3) AS BIGINT) * 256 + "
+        f"TRY_CAST(split_part({col_name}, '.', 4) AS BIGINT))"
     )
+
+def cidr_to_sql_clause(col_name: str, cidr_str: str) -> Optional[str]:
+    """Converts an IPv4 or IPv6 CIDR/address into a bit-exact, dual-stack-safe DuckDB SQL predicate."""
+    try:
+        s = str(cidr_str or "").strip()
+        if not s:
+            return None
+        if "/" in s:
+            net = ipaddress.ip_network(s, strict=False)
+        else:
+            ip_obj = ipaddress.ip_address(s)
+            net = ipaddress.ip_network(f"{ip_obj}/{128 if ip_obj.version == 6 else 32}", strict=False)
+        start_i = int(net.network_address)
+        end_i = int(net.broadcast_address)
+        if net.version == 4:
+            return f"(strpos({col_name}, ':') = 0 AND strpos({col_name}, '.') > 0 AND {ip_to_int_sql(col_name)} BETWEEN {start_i} AND {end_i})"
+        return f"(strpos({col_name}, ':') > 0 AND ipv6_hex32(split_part({col_name}, '/', 1)) BETWEEN '{start_i:032x}' AND '{end_i:032x}')"
+    except Exception:
+        return None
 
 class TrafficPatternEngine:
     HOST_ONLY_FILTERS = (
@@ -179,9 +198,16 @@ class TrafficPatternEngine:
 
         return time_clause, duration_sec, bucket_sec, start_iso, end_iso
 
-    def build_where_clause(self, criteria: Dict[str, Any], minutes: int = 60) -> str:
+    def build_where_clause(self, criteria: Dict[str, Any], minutes: int = 60, use_agg: bool = False) -> str:
         time_clause, _, _, _, _ = self.parse_time_bounds(criteria, default_minutes=minutes)
         clauses = [time_clause]
+
+        # 0. IP Version Filter (Dual-Stack IPv4 / IPv6)
+        ip_ver = str(criteria.get("ip_version") or "").strip()
+        if ip_ver == "6":
+            clauses.append("strpos(dst_prefix24, ':') > 0" if use_agg else "(strpos(src_ip, ':') > 0 OR strpos(dst_ip, ':') > 0)")
+        elif ip_ver == "4":
+            clauses.append("strpos(dst_prefix24, ':') = 0" if use_agg else "(strpos(src_ip, ':') = 0 AND strpos(dst_ip, ':') = 0)")
 
         # 1. ASN Filters (Source, Destination, or ASN-to-ASN - supports numeric AS, 'AS15169', or AS name)
         for key_name, num_col, name_col in (("src_as", "src_as", "src_as_name"), ("dst_as", "dst_as", "dst_as_name")):
@@ -195,35 +221,33 @@ class TrafficPatternEngine:
                     safe_as = s_val.replace("'", "''").lower()
                     clauses.append(f"LOWER({name_col}) LIKE '%{safe_as}%'")
 
-        # 2. Specific IP Filters
+        # 2. Specific IP Filters (IPv4 & IPv6)
         if criteria.get("src_ip"):
             sip = str(criteria["src_ip"]).strip()
-            if "/" in sip:
-                rng = cidr_to_int_range(sip)
-                if rng:
-                    clauses.append(f"{ip_to_int_sql('src_ip')} BETWEEN {rng[0]} AND {rng[1]}")
+            if "/" in sip or ":" in sip:
+                c_sql = cidr_to_sql_clause("src_ip", sip)
+                clauses.append(c_sql if c_sql else f"src_ip LIKE '{sip.replace(chr(39), '')}%'")
             else:
-                clauses.append(f"src_ip LIKE '{sip}%'")
+                clauses.append(f"src_ip LIKE '{sip.replace(chr(39), '')}%'")
 
         if criteria.get("dst_ip"):
             dip = str(criteria["dst_ip"]).strip()
-            if "/" in dip:
-                rng = cidr_to_int_range(dip)
-                if rng:
-                    clauses.append(f"{ip_to_int_sql('dst_ip')} BETWEEN {rng[0]} AND {rng[1]}")
+            if "/" in dip or ":" in dip:
+                c_sql = cidr_to_sql_clause("dst_ip", dip)
+                clauses.append(c_sql if c_sql else f"dst_ip LIKE '{dip.replace(chr(39), '')}%'")
             else:
-                clauses.append(f"dst_ip LIKE '{dip}%'")
+                clauses.append(f"dst_ip LIKE '{dip.replace(chr(39), '')}%'")
 
-        # 3. CIDR Prefix Filters (Source Prefix, Destination Prefix)
+        # 3. CIDR Prefix Filters (Source Prefix, Destination Prefix — IPv4 & IPv6)
         if criteria.get("src_prefix"):
-            rng = cidr_to_int_range(str(criteria["src_prefix"]))
-            if rng:
-                clauses.append(f"{ip_to_int_sql('src_ip')} BETWEEN {rng[0]} AND {rng[1]}")
+            c_sql = cidr_to_sql_clause("src_ip", str(criteria["src_prefix"]))
+            if c_sql:
+                clauses.append(c_sql)
 
         if criteria.get("dst_prefix"):
-            rng = cidr_to_int_range(str(criteria["dst_prefix"]))
-            if rng:
-                clauses.append(f"{ip_to_int_sql('dst_ip')} BETWEEN {rng[0]} AND {rng[1]}")
+            c_sql = cidr_to_sql_clause("dst_ip", str(criteria["dst_prefix"]))
+            if c_sql:
+                clauses.append(c_sql)
 
         # 4. Device and Interface Filters
         if criteria.get("device_id"):
@@ -321,9 +345,11 @@ class TrafficPatternEngine:
         - Top upstreams and services
         """
         time_clause, duration_sec, interval_sec, start_iso, end_iso = self.parse_time_bounds(criteria, default_minutes=minutes)
-        where_clause = self.build_where_clause(criteria, minutes=minutes)
         has_host_filter = any(criteria.get(k) not in (None, "") for k in self.HOST_ONLY_FILTERS)
-        use_agg = (not has_host_filter) and self._has_agg_data(where_clause)
+        where_agg = self.build_where_clause(criteria, minutes=minutes, use_agg=True)
+        use_agg = (not has_host_filter) and self._has_agg_data(where_agg)
+        where_clause = where_agg if use_agg else self.build_where_clause(criteria, minutes=minutes, use_agg=False)
+        where_raw = self.build_where_clause(criteria, minutes=minutes, use_agg=False)
         src_table = "flows_1m_agg" if use_agg else "raw_flows"
         flow_cnt_expr = "COALESCE(SUM(flow_count), 0)" if use_agg else "COUNT(*)"
         uniq_src_expr = "APPROX_COUNT_DISTINCT(src_as)" if use_agg else "APPROX_COUNT_DISTINCT(src_ip)"
@@ -389,7 +415,7 @@ class TrafficPatternEngine:
                 application, protocol, dst_port, flow_direction,
                 bytes, packets
             FROM raw_flows
-            WHERE {where_clause}
+            WHERE {where_raw}
             ORDER BY bytes DESC
             LIMIT 50000
         )
@@ -455,18 +481,18 @@ class TrafficPatternEngine:
             iface["snmp_in_mbps"] = snmp_in_mbps
             iface["snmp_out_mbps"] = float(meta.get("snmp_out_mbps") or 0.0)
 
-        # 5b. Prefix-to-Prefix (/24 -> /24) bounded Top-N Matrix
+        # 5b. Prefix-to-Prefix (/24 IPv4, /48 IPv6) bounded Top-N Matrix
         sql_pfx_to_pfx = f"""
         WITH top_raw AS (
             SELECT src_ip, dst_ip, bytes, packets
             FROM raw_flows
-            WHERE {where_clause}
+            WHERE {where_raw}
             ORDER BY bytes DESC
             LIMIT 50000
         )
         SELECT
-            (split_part(src_ip, '.', 1) || '.' || split_part(src_ip, '.', 2) || '.' || split_part(src_ip, '.', 3) || '.0/24') AS src_prefix,
-            (split_part(dst_ip, '.', 1) || '.' || split_part(dst_ip, '.', 2) || '.' || split_part(dst_ip, '.', 3) || '.0/24') AS dst_prefix,
+            ip_prefix_default(src_ip) AS src_prefix,
+            ip_prefix_default(dst_ip) AS dst_prefix,
             SUM(bytes) AS bytes,
             ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
             SUM(packets) AS packets,
@@ -479,7 +505,7 @@ class TrafficPatternEngine:
         top_prefix_to_prefix = self.storage.query(sql_pfx_to_pfx)
 
         # 5c. Prefix -> Interface -> Device Matrix (uses flows_1m_agg fast path when available)
-        dst_p24_col = "dst_prefix24" if use_agg else "(split_part(dst_ip, '.', 1) || '.' || split_part(dst_ip, '.', 2) || '.' || split_part(dst_ip, '.', 3) || '.0/24')"
+        dst_p24_col = "dst_prefix24" if use_agg else "ip_prefix_default(dst_ip)"
         sql_pfx_to_if = f"""
         SELECT
             {dst_p24_col} AS dst_prefix,
@@ -1137,27 +1163,28 @@ class TrafficPatternEngine:
         - Treemap & Sunburst
         """
         time_clause, duration_sec, interval_sec, start_iso, end_iso = self.parse_time_bounds(criteria, default_minutes=minutes)
-        where_clause = self.build_where_clause(criteria, minutes=minutes)
 
-        # Determine prefix aggregation mask (/24 default, /32 host, or /16 supernet), threshold, & max nodes
+        # Determine prefix aggregation mask (/24 v4 & /48 v6 default, /32 v4 & /128 v6 host, /16 v4 & /32 v6 supernet)
         req_mask = int(criteria.get("prefix_mask") or 24)
         raw_min_mbps = criteria.get("min_prefix_mbps")
         min_prefix_mbps = max(0.0, float(100.0 if raw_min_mbps in (None, "") else raw_min_mbps))
         max_nodes = max(20, min(200, int(criteria.get("max_nodes") or (100 if min_prefix_mbps == 0 else 60))))
         dst_f = str(criteria.get("dst_prefix") or criteria.get("dst_ip") or "").strip()
-        is_host_mask = (req_mask == 32 or (dst_f and ("/32" in dst_f or "/" not in dst_f)))
+        is_host_mask = (req_mask == 32 or (dst_f and ("/32" in dst_f or "/128" in dst_f or "/" not in dst_f)))
         has_host_filter = any(criteria.get(k) not in (None, "") for k in self.HOST_ONLY_FILTERS)
-        use_agg = (not is_host_mask) and (not has_host_filter) and self._has_agg_data(where_clause)
+        where_agg = self.build_where_clause(criteria, minutes=minutes, use_agg=True)
+        use_agg = (not is_host_mask) and (not has_host_filter) and self._has_agg_data(where_agg)
+        where_clause = where_agg if use_agg else self.build_where_clause(criteria, minutes=minutes, use_agg=False)
         src_table = "flows_1m_agg" if use_agg else "raw_flows"
         flow_cnt_expr = "COALESCE(SUM(flow_count), 0)" if use_agg else "COUNT(*)"
 
         if is_host_mask:
-            dst_prefix_expr = "(dst_ip || '/32')"
+            dst_prefix_expr = "ip_prefix_host(dst_ip)"
         elif req_mask == 16:
             col_p = "dst_prefix24" if use_agg else "dst_ip"
-            dst_prefix_expr = f"(split_part({col_p}, '.', 1) || '.' || split_part({col_p}, '.', 2) || '.0.0/16')"
+            dst_prefix_expr = f"ip_prefix_supernet({col_p})"
         else:
-            dst_prefix_expr = "dst_prefix24" if use_agg else "(split_part(dst_ip, '.', 1) || '.' || split_part(dst_ip, '.', 2) || '.' || split_part(dst_ip, '.', 3) || '.0/24')"
+            dst_prefix_expr = "dst_prefix24" if use_agg else "ip_prefix_default(dst_ip)"
 
         narrowing_keys = (
             "src_ip", "dst_ip", "src_prefix", "dst_prefix", "src_as", "dst_as",
@@ -1949,8 +1976,8 @@ class TrafficPatternEngine:
         if mode == "PREFIX_TO_PREFIX":
             sql = f"""
             SELECT 
-                split_part(src_ip, '.', 1) || '.' || split_part(src_ip, '.', 2) || '.' || split_part(src_ip, '.', 3) || '.0/24' AS source_entity,
-                split_part(dst_ip, '.', 1) || '.' || split_part(dst_ip, '.', 2) || '.' || split_part(dst_ip, '.', 3) || '.0/24' AS destination_entity,
+                ip_prefix_default(src_ip) AS source_entity,
+                ip_prefix_default(dst_ip) AS destination_entity,
                 COALESCE(upstream_provider, 'Tata Communications') AS upstream_provider,
                 COALESCE(service_name, 'IPT') AS service_name,
                 SUM(bytes) AS bytes,
@@ -2076,32 +2103,32 @@ class TrafficPatternEngine:
             criteria["in_if_name"] = in_if_name
 
         _, duration_sec, bucket_sec, start_iso, end_iso = self.parse_time_bounds(criteria, default_minutes=minutes)
-        base_where = self.build_where_clause(criteria, minutes=minutes)
-
-        mask_len = 32
-        if "/" in subnet:
-            try:
-                mask_len = int(subnet.split("/")[1])
-            except Exception:
-                mask_len = 24
+        base_where_agg = self.build_where_clause(criteria, minutes=minutes, use_agg=True)
 
         use_agg = False
         active_where = ""
-        if mask_len <= 24:
+        try:
+            net = ipaddress.ip_network(subnet, strict=False)
+        except Exception:
+            net = None
+
+        if net is not None:
             agg_clause = ""
-            if mask_len == 24:
-                try:
-                    net = ipaddress.ip_network(subnet, strict=False)
+            if net.version == 4 and net.prefixlen <= 24:
+                if net.prefixlen == 24:
                     agg_clause = f"dst_prefix24 = '{net.network_address}/24'"
-                except Exception:
-                    agg_clause = ""
-            else:
-                rng = cidr_to_int_range(subnet)
-                if rng:
+                else:
+                    start_i, end_i = int(net.network_address), int(net.broadcast_address)
                     ip_expr = ip_to_int_sql("split_part(dst_prefix24, '/', 1)")
-                    agg_clause = f"{ip_expr} BETWEEN {rng[0]} AND {rng[1]}"
+                    agg_clause = f"(strpos(dst_prefix24, ':') = 0 AND strpos(dst_prefix24, '.') > 0 AND {ip_expr} BETWEEN {start_i} AND {end_i})"
+            elif net.version == 6 and net.prefixlen <= 48:
+                if net.prefixlen == 48:
+                    agg_clause = f"dst_prefix24 = '{net.network_address}/48'"
+                else:
+                    start_i, end_i = int(net.network_address), int(net.broadcast_address)
+                    agg_clause = f"(strpos(dst_prefix24, ':') > 0 AND ipv6_hex32(split_part(dst_prefix24, '/', 1)) BETWEEN '{start_i:032x}' AND '{end_i:032x}')"
             if agg_clause:
-                cand_where = f"{base_where} AND {agg_clause}"
+                cand_where = f"{base_where_agg} AND {agg_clause}"
                 if self._has_agg_data(cand_where):
                     use_agg = True
                     active_where = cand_where
@@ -2109,7 +2136,7 @@ class TrafficPatternEngine:
         if not use_agg:
             raw_criteria = dict(criteria)
             raw_criteria["dst_prefix"] = subnet
-            active_where = self.build_where_clause(raw_criteria, minutes=minutes)
+            active_where = self.build_where_clause(raw_criteria, minutes=minutes, use_agg=False)
 
         src_table = "flows_1m_agg" if use_agg else "raw_flows"
         cnt_expr = "COALESCE(SUM(flow_count), 0)" if use_agg else "COUNT(*)"
