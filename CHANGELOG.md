@@ -3,6 +3,21 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.13.0] - 2026-12-30
+
+### Added
+- **Carrier-Grade BGP FlowSpec (RFC 8955 / RFC 8956) & RTBH Automated Mitigation Engine (`mitigation/`, `analytics/ddos_detector.py`, `api/main.py`)**:
+  - Added zero-dependency `mitigation/` package: RFC 8955/8956 rule models & validation (`mitigation/models.py`), pure-Python RFC 4271/4760/8955/8956 wire encoder/decoder (`mitigation/bgp_encoder.py`), multi-vendor config renderer (`mitigation/vendor_renderers.py`), asyncio native BGP-4 FlowSpec speaker & multi-transport dispatcher (`mitigation/bgp_speaker.py`), and central orchestrator (`mitigation/flowspec_manager.py`).
+  - Supports **IPv4 & IPv6 FlowSpec** (`dst/src prefix`, `protocol`, `ports`, `dst/src port`, `tcp-flags`, `packet-length`, `dscp`, `fragment`, `icmp type/code`) and **RFC 7999 RTBH** actions (`discard`, `rate-limit`, `redirect-vrf`, `redirect-ip`, `mark-dscp`, `rtbh`).
+  - Supports **multi-transport router delivery**: Native BGP-4 FlowSpec TCP speaker (with automatic rule replay on reconnect and optional passive listener), ExaBGP pipe / air-gapped internal HTTP API, GoBGP CLI (`shell=False`), optional Paramiko SSH CLI push, and Dry-Run simulation.
+  - Generates copy-paste rule syntax and router-side BGP peering guides for **Cisco IOS-XR**, **Juniper Junos**, **Huawei NE8000 VRP**, **Nokia SR OS**, **Arista EOS**, **FRRouting**, **ExaBGP**, and **GoBGP**.
+  - Added carrier-grade safety guardrails: prefix-length floor (`min_ipv4_prefix_len=24`, `min_ipv6_prefix_len=48`), `max_active_rules` TCAM cap, whitelist & auto-protected infrastructure/router IPs, hold-down counter, TTL auto-withdrawal, auto-extend while attack persists, priority-ordered protection policies with RTBH escalation, emergency Withdraw-All kill switch, and persistent local audit log (`data/flowspec_*.json`, gitignored & `0600` on POSIX).
+  - Upgraded `DDoSDetector` (`analytics/ddos_detector.py`) with `reload_config()`, dual-stack IPv4/IPv6 detection, generic UDP flood detection, expanded reflection ports, dominant port/protocol/avg-packet-size extraction, ICMPv6 flood detection, and structured `recommended_match` / `vendor_rules`.
+  - Added background `flowspec_detection_worker()`, `/api/v1/flowspec/*` REST APIs, real `POST /api/v1/security/mitigate` execution, enriched `GET /api/v1/security/ddos`, WebSocket `FLOWSPEC_EVENT` broadcasts, and RBAC `"flowspec"` tab gating (admin-only writes, masked peer secrets).
+- **FlowSpec & RTBH Console UI (`ui/index.html`, `ui/js/app.js`, `ui/sw.js`)**:
+  - Added `#tab-flowspec` with KPI bar, global mode switcher (`DISABLED`, `DRY_RUN`, `MANUAL_APPROVAL`, `AUTO_MITIGATE`), Rules table, Router Peers & BGP Session manager (with Import Discovered Routers, TCP/pipe test & peering guide modal), Protection Policies & Guardrails editor, Audit Log, live multi-vendor Rule Builder modal with NLRI hex preview, and upgraded DDoS Radar cards.
+  - Bumped static assets to `?v=2.13.0` and PWA cache to `aegisflow-pwa-v2.13.0`.
+
 ## [2.12.0] - 2026-12-24
 
 ### Added

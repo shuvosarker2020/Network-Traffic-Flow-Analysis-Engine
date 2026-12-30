@@ -30,6 +30,7 @@ from analytics.capacity_planner import CapacityPlanner
 from analytics.billing_engine import BillingEngine
 from analytics.pattern_engine import TrafficPatternEngine
 from analytics.upstream_manager import upstream_manager
+from mitigation import FlowSpecManager
 from auth import (
     ALL_USER_TABS,
     auth_manager,
@@ -66,6 +67,7 @@ anomaly_detector = AnomalyDetector(storage, config)
 capacity_planner = CapacityPlanner(storage)
 billing_engine = BillingEngine(storage)
 pattern_engine = TrafficPatternEngine(storage)
+flowspec_manager = FlowSpecManager(config=config, snmp_cache=snmp_cache)
 report_manager = ReportManager(pattern_engine)
 report_scheduler = ReportScheduler(report_manager)
 
@@ -214,6 +216,34 @@ async def retention_worker():
             logger.debug(f"Retention worker error: {e}")
             await asyncio.sleep(1800)
 
+async def flowspec_detection_worker():
+    """Continuously scans for DDoS attacks, enforces FlowSpec TTL withdrawals, and triggers policy actions."""
+    await asyncio.sleep(10)
+    while True:
+        interval = 15
+        try:
+            cfg = flowspec_manager.get_config()
+            interval = max(5, min(120, int(cfg.get("scan_interval_seconds", 15))))
+            loop = asyncio.get_running_loop()
+
+            # 1. Auto-withdraw expired FlowSpec/RTBH rules
+            expired = await loop.run_in_executor(None, flowspec_manager.expire_due_rules)
+            for exp_rule in expired:
+                await broadcast_ws({"type": "FLOWSPEC_EVENT", "data": {"action": "EXPIRED", "rule": exp_rule}}, unrestricted_only=True)
+
+            # 2. Run DDoS detection & policy evaluation when enabled
+            if flowspec_manager.is_detection_enabled():
+                attacks = await loop.run_in_executor(None, ddos_detector.scan_for_attacks, 5)
+                if attacks:
+                    new_rules = await loop.run_in_executor(None, flowspec_manager.evaluate_detected_attacks, attacks)
+                    for nr in new_rules:
+                        await broadcast_ws({"type": "FLOWSPEC_EVENT", "data": {"action": nr.get("status"), "rule": nr}}, unrestricted_only=True)
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.debug(f"FlowSpec worker error: {e}")
+        await asyncio.sleep(interval)
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Initializing AegisFlow Network Intelligence Engine...")
@@ -231,13 +261,15 @@ async def lifespan(app: FastAPI):
     # Start UDP Flow Listeners
     await listener_mgr.start_listeners(config)
 
-    # Start background ingestion, ticker, SNMP poller, and report scheduler tasks
+    # Start background ingestion, ticker, SNMP poller, FlowSpec speaker/worker, and report scheduler tasks
+    await flowspec_manager.start_bgp_speaker()
     worker_task = asyncio.create_task(ingestion_worker())
     ticker_task = asyncio.create_task(live_traffic_ticker())
     scheduler_task = asyncio.create_task(report_scheduler.start())
     attack_task = asyncio.create_task(attack_campaign_worker())
     snmp_task = asyncio.create_task(snmp_polling_worker())
     retention_task = asyncio.create_task(retention_worker())
+    flowspec_task = asyncio.create_task(flowspec_detection_worker())
 
     yield
 
@@ -250,6 +282,8 @@ async def lifespan(app: FastAPI):
     attack_task.cancel()
     snmp_task.cancel()
     retention_task.cancel()
+    flowspec_task.cancel()
+    await flowspec_manager.stop_bgp_speaker()
     storage.close()
 
 app = FastAPI(title="AegisFlow Network Intelligence Engine", version="2.0", lifespan=lifespan)
@@ -307,6 +341,7 @@ _TAB_PREFIX_MAP = [
     ("/api/v1/billing", "billing"),
     ("/api/v1/capacity", "capacity"),
     ("/api/v1/qos", "qos"),
+    ("/api/v1/flowspec", "flowspec"),
     ("/api/v1/security", "security"),
     ("/api/v1/geomap", "geomap"),
     ("/api/v1/peering", "peering"),
@@ -379,6 +414,7 @@ async def auth_rbac_middleware(request: Request, call_next):
             or (path.startswith("/api/v1/devices") and method != "GET")
             or (path.startswith("/api/v1/upstreams") and method != "GET")
             or (path.startswith("/api/v1/reports") and method != "GET")
+            or (path.startswith("/api/v1/flowspec") and method != "GET" and path != "/api/v1/flowspec/preview")
             or path == "/api/v1/security/mitigate"
             or path == "/api/v1/notifications/test"
         )
@@ -581,7 +617,7 @@ async def admin_update_config(request: Request):
     snmp_cache.default_snmp_community = str(
         (config.get("enrichment") or {}).get("default_snmp_community", "") or ""
     ).strip()
-    ddos_detector.config = config
+    ddos_detector.reload_config(config)
     anomaly_detector.config = config
     _ttl_clear()
 
@@ -869,21 +905,295 @@ def get_qos_compliance(minutes: int = 60):
 
 @app.get("/api/v1/security/ddos")
 def get_ddos_attacks(window_minutes: int = 15):
-    return ddos_detector.scan_for_attacks(window_minutes=window_minutes)
+    attacks = ddos_detector.scan_for_attacks(window_minutes=window_minutes)
+    for att in attacks:
+        state_info = flowspec_manager.get_mitigation_state_for_target(att.get("target_ip", ""))
+        att["mitigation_state"] = state_info.get("mitigation_state", "UNMITIGATED")
+        att["mitigation_rule_id"] = state_info.get("mitigation_rule_id")
+        if state_info.get("whitelist_reason"):
+            att["whitelist_reason"] = state_info["whitelist_reason"]
+    return attacks
 
 @app.get("/api/v1/security/anomalies")
 def get_anomalies(window_minutes: int = 15):
     return anomaly_detector.scan_for_anomalies(window_minutes=window_minutes)
 
 @app.post("/api/v1/security/mitigate")
-def apply_mitigation(alert_id: str = Query(...), action: str = Query("BGP_FLOWSPEC")):
-    """Simulates immediate BGP Flowspec or RTBH mitigation deployment to border routers."""
-    return {
-        "status": "SUCCESS",
-        "alert_id": alert_id,
-        "action_taken": action,
-        "message": f"Successfully signaled BGP Flowspec route to 48 border routers. Attack traffic filtered at edge."
-    }
+async def apply_mitigation(
+    request: Request,
+    alert_id: str = Query(None),
+    action: str = Query(None),
+    target_ip: str = Query(None),
+    attack_type: str = Query(None),
+):
+    """Deploys a real BGP FlowSpec or RTBH mitigation rule via FlowSpecManager."""
+    user = getattr(request.state, "user", None)
+    actor = (user or {}).get("username", "admin")
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            body = {}
+    except Exception:
+        body = {}
+
+    eff_alert_id = str(body.get("alert_id") or alert_id or "")
+    eff_target_ip = str(body.get("target_ip") or target_ip or "")
+    eff_attack_type = str(body.get("attack_type") or attack_type or "Manual DDoS Mitigation")
+    eff_action_raw = body.get("action") or action or "discard"
+    if isinstance(eff_action_raw, str):
+        action_obj = {"type": eff_action_raw}
+    else:
+        action_obj = dict(eff_action_raw)
+
+    match_obj = dict(body.get("match") or {})
+    if eff_target_ip and not match_obj.get("destination_prefix"):
+        match_obj["destination_prefix"] = eff_target_ip
+
+    # If target_ip was omitted (legacy alert_id-only call), look up alert record from storage
+    if not match_obj.get("destination_prefix") and eff_alert_id:
+        rows = storage.query(f"SELECT target_ip, title FROM alerts WHERE alert_id = '{eff_alert_id.replace(chr(39), '')}' LIMIT 1;")
+        if rows and rows[0].get("target_ip"):
+            match_obj["destination_prefix"] = str(rows[0]["target_ip"])
+            if not body.get("attack_type") and rows[0].get("title"):
+                eff_attack_type = str(rows[0]["title"])
+
+    if not match_obj.get("destination_prefix"):
+        return JSONResponse(status_code=400, content={"error": "target_ip or match.destination_prefix is required"})
+
+    if body.get("rate_limit_mbps") is not None:
+        action_obj["rate_limit_mbps"] = body["rate_limit_mbps"]
+    if body.get("redirect_rt"):
+        action_obj["redirect_rt"] = body["redirect_rt"]
+    if body.get("dscp") is not None:
+        action_obj["dscp"] = body["dscp"]
+
+    try:
+        rule = await asyncio.get_running_loop().run_in_executor(
+            None,
+            lambda: flowspec_manager.create_and_deploy_rule(
+                payload={
+                    "alert_id": eff_alert_id,
+                    "attack_type": eff_attack_type,
+                    "match": match_obj,
+                    "action": action_obj,
+                    "ttl_minutes": body.get("ttl_minutes"),
+                    "target_peer_ids": body.get("peer_ids") or body.get("target_peer_ids") or [],
+                },
+                actor=actor,
+                force_mode=body.get("mode") or "AUTO_MITIGATE",
+            ),
+        )
+        await broadcast_ws({"type": "FLOWSPEC_EVENT", "data": {"action": rule.get("status"), "rule": rule}}, unrestricted_only=True)
+        return {
+            "status": rule.get("status"),
+            "alert_id": eff_alert_id,
+            "rule_id": rule.get("rule_id"),
+            "action_taken": rule["action"]["type"],
+            "rule": rule,
+            "delivery": rule.get("delivery", []),
+            "vendor_configs": rule.get("vendor_configs", {}),
+            "message": f"Rule {rule['rule_id']} ({rule['action']['type']} -> {rule['match']['destination_prefix']}) status: {rule['status']} ({len(rule.get('delivery', []))} peer target(s)).",
+        }
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+# ================= CARRIER-GRADE BGP FLOWSPEC & RTBH APIs =================
+
+@app.get("/api/v1/flowspec/status")
+def flowspec_status():
+    return flowspec_manager.get_status()
+
+@app.get("/api/v1/flowspec/config")
+def flowspec_get_config():
+    return flowspec_manager.get_config()
+
+@app.put("/api/v1/flowspec/config")
+async def flowspec_update_config(request: Request):
+    user = getattr(request.state, "user", None)
+    body = await request.json()
+    try:
+        updated = flowspec_manager.update_config(body, actor=(user or {}).get("username", "admin"))
+        return {"status": "SUCCESS", "config": updated}
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+@app.get("/api/v1/flowspec/peers")
+def flowspec_list_peers():
+    return {"peers": flowspec_manager.list_peers()}
+
+@app.post("/api/v1/flowspec/peers")
+async def flowspec_add_peer(request: Request):
+    user = getattr(request.state, "user", None)
+    body = await request.json()
+    try:
+        peer = flowspec_manager.add_peer(body, actor=(user or {}).get("username", "admin"))
+        return {"status": "SUCCESS", "peer": peer}
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+@app.put("/api/v1/flowspec/peers/{peer_id}")
+async def flowspec_update_peer(peer_id: str, request: Request):
+    user = getattr(request.state, "user", None)
+    body = await request.json()
+    try:
+        peer = flowspec_manager.update_peer(peer_id, body, actor=(user or {}).get("username", "admin"))
+        return {"status": "SUCCESS", "peer": peer}
+    except KeyError as e:
+        return JSONResponse(status_code=404, content={"error": str(e)})
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+@app.delete("/api/v1/flowspec/peers/{peer_id}")
+def flowspec_delete_peer(peer_id: str, request: Request):
+    user = getattr(request.state, "user", None)
+    try:
+        return flowspec_manager.delete_peer(peer_id, actor=(user or {}).get("username", "admin"))
+    except KeyError as e:
+        return JSONResponse(status_code=404, content={"error": str(e)})
+
+@app.post("/api/v1/flowspec/peers/{peer_id}/test")
+async def flowspec_test_peer(peer_id: str):
+    try:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, flowspec_manager.test_peer, peer_id)
+    except KeyError as e:
+        return JSONResponse(status_code=404, content={"error": str(e)})
+
+@app.get("/api/v1/flowspec/peers/{peer_id}/router-config")
+def flowspec_peer_router_config(peer_id: str):
+    try:
+        return flowspec_manager.get_peer_router_config(peer_id)
+    except KeyError as e:
+        return JSONResponse(status_code=404, content={"error": str(e)})
+
+@app.get("/api/v1/flowspec/policies")
+def flowspec_list_policies():
+    return {"policies": flowspec_manager.list_policies()}
+
+@app.post("/api/v1/flowspec/policies")
+async def flowspec_add_policy(request: Request):
+    user = getattr(request.state, "user", None)
+    body = await request.json()
+    try:
+        pol = flowspec_manager.add_policy(body, actor=(user or {}).get("username", "admin"))
+        return {"status": "SUCCESS", "policy": pol}
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+@app.put("/api/v1/flowspec/policies/{policy_id}")
+async def flowspec_update_policy(policy_id: str, request: Request):
+    user = getattr(request.state, "user", None)
+    body = await request.json()
+    try:
+        pol = flowspec_manager.update_policy(policy_id, body, actor=(user or {}).get("username", "admin"))
+        return {"status": "SUCCESS", "policy": pol}
+    except KeyError as e:
+        return JSONResponse(status_code=404, content={"error": str(e)})
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+@app.delete("/api/v1/flowspec/policies/{policy_id}")
+def flowspec_delete_policy(policy_id: str, request: Request):
+    user = getattr(request.state, "user", None)
+    try:
+        return flowspec_manager.delete_policy(policy_id, actor=(user or {}).get("username", "admin"))
+    except KeyError as e:
+        return JSONResponse(status_code=404, content={"error": str(e)})
+
+@app.get("/api/v1/flowspec/rules")
+def flowspec_list_rules(status: str = None, limit: int = 200):
+    return {"rules": flowspec_manager.list_rules(status=status, limit=limit)}
+
+@app.post("/api/v1/flowspec/rules")
+async def flowspec_create_rule(request: Request):
+    user = getattr(request.state, "user", None)
+    body = await request.json()
+    try:
+        force_mode = body.get("mode")
+        rule = await asyncio.get_running_loop().run_in_executor(
+            None,
+            lambda: flowspec_manager.create_and_deploy_rule(
+                body,
+                actor=(user or {}).get("username", "admin"),
+                force_mode=force_mode,
+            ),
+        )
+        await broadcast_ws({"type": "FLOWSPEC_EVENT", "data": {"action": rule.get("status"), "rule": rule}}, unrestricted_only=True)
+        return {"status": "SUCCESS", "rule": rule}
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+@app.post("/api/v1/flowspec/rules/{rule_id}/approve")
+async def flowspec_approve_rule(rule_id: str, request: Request):
+    user = getattr(request.state, "user", None)
+    try:
+        rule = await asyncio.get_running_loop().run_in_executor(
+            None,
+            lambda: flowspec_manager.approve_rule(rule_id, actor=(user or {}).get("username", "admin")),
+        )
+        await broadcast_ws({"type": "FLOWSPEC_EVENT", "data": {"action": rule.get("status"), "rule": rule}}, unrestricted_only=True)
+        return {"status": "SUCCESS", "rule": rule}
+    except KeyError as e:
+        return JSONResponse(status_code=404, content={"error": str(e)})
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+@app.post("/api/v1/flowspec/rules/{rule_id}/withdraw")
+async def flowspec_withdraw_rule(rule_id: str, request: Request):
+    user = getattr(request.state, "user", None)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    try:
+        rule = await asyncio.get_running_loop().run_in_executor(
+            None,
+            lambda: flowspec_manager.withdraw_rule(
+                rule_id,
+                actor=(user or {}).get("username", "admin"),
+                reason=str(body.get("reason") or "MANUAL_WITHDRAW"),
+            ),
+        )
+        await broadcast_ws({"type": "FLOWSPEC_EVENT", "data": {"action": "WITHDRAWN", "rule": rule}}, unrestricted_only=True)
+        return {"status": "SUCCESS", "rule": rule}
+    except KeyError as e:
+        return JSONResponse(status_code=404, content={"error": str(e)})
+
+@app.post("/api/v1/flowspec/rules/{rule_id}/extend")
+async def flowspec_extend_rule(rule_id: str, request: Request):
+    user = getattr(request.state, "user", None)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    extra = int(body.get("extra_minutes") or 15)
+    try:
+        rule = flowspec_manager.extend_rule(rule_id, extra_minutes=extra, actor=(user or {}).get("username", "admin"))
+        return {"status": "SUCCESS", "rule": rule}
+    except KeyError as e:
+        return JSONResponse(status_code=404, content={"error": str(e)})
+
+@app.post("/api/v1/flowspec/withdraw-all")
+async def flowspec_withdraw_all(request: Request):
+    user = getattr(request.state, "user", None)
+    res = await asyncio.get_running_loop().run_in_executor(
+        None,
+        lambda: flowspec_manager.withdraw_all_rules(actor=(user or {}).get("username", "admin")),
+    )
+    await broadcast_ws({"type": "FLOWSPEC_EVENT", "data": {"action": "WITHDRAW_ALL", "result": res}}, unrestricted_only=True)
+    return {"status": "SUCCESS", **res}
+
+@app.post("/api/v1/flowspec/preview")
+async def flowspec_preview_rule(request: Request):
+    body = await request.json()
+    try:
+        return flowspec_manager.preview_rule(body)
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+@app.get("/api/v1/flowspec/audit")
+def flowspec_audit(limit: int = 100):
+    return {"entries": flowspec_manager.get_audit_log(limit=limit)}
 
 @app.post("/api/v1/alerts/mock-webhook")
 async def mock_webhook_receiver(request: Request):

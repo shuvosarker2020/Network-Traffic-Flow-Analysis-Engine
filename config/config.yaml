@@ -69,3 +69,15 @@ simulation:
   # Set to true only for lab/demo environments
   seed_on_empty_db: false
   live_ticker_enabled: false
+
+flowspec:
+  enabled: true
+  mode: "DRY_RUN"            # DISABLED | DRY_RUN | MANUAL_APPROVAL | AUTO_MITIGATE
+  scan_interval_seconds: 15
+  local_asn: 65001
+  router_id: "127.0.0.1"
+  listen_enabled: false
+  listen_host: "127.0.0.1"
+  listen_port: 1179
+  default_ttl_minutes: 15
+  max_active_rules: 200

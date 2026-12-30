@@ -381,6 +381,14 @@ function initWebSocket() {
           updateKpis(msg.data);
         } else if (msg.type === 'ATTACK_TICK') {
           updateAttackStatusUI(msg.data);
+        } else if (msg.type === 'FLOWSPEC_EVENT') {
+          const ev = msg.data || {};
+          const act = ev.action || 'UPDATED';
+          const dst = ev.rule?.match?.destination_prefix || '';
+          showToast(`FlowSpec ${act}${dst ? ': ' + dst : ''}`, act === 'FAILED' ? 'error' : 'success');
+          if (currentTab === 'flowspec') loadFlowSpec();
+          else if (currentTab === 'security') loadSecurity();
+          refreshFlowSpecBadge();
         }
       } catch (e) { }
     };
@@ -428,6 +436,7 @@ function switchTab(tabId) {
     else if (tabId === 'interfaces') loadInterfaces();
     else if (tabId === 'geomap') loadGeoMap();
     else if (tabId === 'security') loadSecurity();
+    else if (tabId === 'flowspec') loadFlowSpec();
     else if (tabId === 'qos') loadQoS();
     else if (tabId === 'capacity') loadCapacityForecast();
     else if (tabId === 'billing') loadBilling();
@@ -750,6 +759,7 @@ async function loadSecurity() {
     document.getElementById('sec-scan-count').innerText = scanCount;
 
     // Active Attack Cards
+    window._lastSecurityAttacks = attacks;
     const cardsEl = document.getElementById('ddos-attack-cards');
     if (attacks.length === 0) {
       cardsEl.innerHTML = `
@@ -760,35 +770,59 @@ async function loadSecurity() {
         </div>
       `;
     } else {
-      cardsEl.innerHTML = attacks.map(att => `
-        <div class="p-4 rounded-xl border border-red-500/40 bg-red-950/20 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div class="space-y-1">
-            <div class="flex items-center space-x-2">
-              <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-red-500/30 text-red-400 border border-red-500/50">${att.severity}</span>
-              <span class="text-sm font-bold text-white">${att.attack_type}</span>
-              <span class="text-xs text-slate-400">Target: <strong class="text-cyan-400 font-mono">${att.target_ip}</strong></span>
+      const mBadge = (st) => {
+        if (st === 'ACTIVE') return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
+        if (st === 'PENDING_APPROVAL') return 'bg-amber-500/20 text-amber-300 border-amber-500/40';
+        if (st === 'DRY_RUN') return 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40';
+        if (st === 'WHITELISTED') return 'bg-blue-500/20 text-blue-300 border-blue-500/40';
+        return 'bg-slate-800 text-slate-400 border-slate-700';
+      };
+      cardsEl.innerHTML = attacks.map((att, idx) => `
+        <div class="p-4 rounded-xl border border-red-500/40 bg-red-950/20 space-y-3">
+          <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div class="space-y-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-red-500/30 text-red-400 border border-red-500/50">${att.severity}</span>
+                <span class="px-2 py-0.5 rounded text-[10px] font-bold border ${mBadge(att.mitigation_state)}">${att.mitigation_state || 'UNMITIGATED'}</span>
+                ${att.ip_version === 6 ? '<span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-purple-500/20 text-purple-300 border border-purple-500/40">IPv6</span>' : ''}
+                <span class="text-sm font-bold text-white">${att.attack_type}</span>
+                <span class="text-xs text-slate-400">Target: <strong class="text-cyan-400 font-mono">${att.target_ip}</strong></span>
+              </div>
+              <p class="text-xs text-slate-300 font-mono">${att.description}</p>
+              <div class="text-[11px] text-slate-400">
+                Metric: <strong class="text-red-400">${att.metric_value} ${att.unit}</strong> (Threshold: ${att.threshold} ${att.unit})
+              </div>
             </div>
-            <p class="text-xs text-slate-300 font-mono">${att.description}</p>
-            <div class="text-[11px] text-slate-400">
-              Metric: <strong class="text-red-400">${att.metric_value} ${att.unit}</strong> (Threshold: ${att.threshold} ${att.unit})
+            <div class="flex flex-wrap items-center gap-2" data-admin-only="true">
+              <button onclick="deployMitigationFromAttack(${idx}, 'discard')" class="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white font-bold text-xs flex items-center space-x-1.5 shadow-lg shadow-red-600/30 transition">
+                <i class="fa-solid fa-shield"></i><span>Deploy FlowSpec</span>
+              </button>
+              <button onclick="deployMitigationFromAttack(${idx}, 'rate-limit')" class="px-3 py-1.5 rounded-lg bg-amber-600/80 hover:bg-amber-600 text-white text-xs font-bold transition">
+                <span>Rate-Limit</span>
+              </button>
+              <button onclick="deployMitigationFromAttack(${idx}, 'rtbh')" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold border border-slate-700 transition">
+                <span>RTBH</span>
+              </button>
+              <button onclick="customizeAttackFlowSpec(${idx})" class="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 text-xs font-semibold border border-cyan-500/40 transition">
+                <i class="fa-solid fa-sliders mr-1"></i><span>Customize Rule</span>
+              </button>
             </div>
           </div>
-          <div class="flex flex-col sm:flex-row items-start sm:items-center gap-2">
-            <button onclick="deployMitigation('${att.alert_id}', 'BGP_FLOWSPEC')" class="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white font-bold text-xs flex items-center space-x-1.5 shadow-lg shadow-red-600/30 transition">
-              <i class="fa-solid fa-shield"></i>
-              <span>Deploy BGP Flowspec</span>
-            </button>
-            <button onclick="deployMitigation('${att.alert_id}', 'RTBH')" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold border border-slate-700 transition">
-              <span>Trigger RTBH Blackhole</span>
-            </button>
+          <div class="bg-black/40 border border-slate-800 p-3 rounded-lg text-[11px] font-mono text-emerald-400 overflow-x-auto">
+            <div class="flex items-center justify-between mb-1.5">
+              <span class="text-slate-500 text-[10px]">// Generated RFC 8955/8956 BGP FlowSpec Filter</span>
+              <select onchange="switchAttackVendorPreview(${idx}, this.value)" class="bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-[10px] text-cyan-300">
+                <option value="exabgp">ExaBGP</option>
+                <option value="huawei_vrp">Huawei NE8000 VRP</option>
+                <option value="cisco_iosxr">Cisco IOS-XR</option>
+                <option value="juniper_junos">Juniper Junos</option>
+                <option value="gobgp">GoBGP CLI</option>
+                <option value="nokia_sros">Nokia SR OS</option>
+              </select>
+            </div>
+            <pre id="att-fs-preview-${idx}" class="whitespace-pre-wrap">${_fsEsc(att.bgp_flowspec_rule || '')}</pre>
           </div>
         </div>
-        ${att.bgp_flowspec_rule ? `
-          <div class="bg-black/40 border border-slate-800 p-3 rounded-lg text-[11px] font-mono text-emerald-400 overflow-x-auto">
-            <div class="text-slate-500 text-[10px] mb-1">// Generated RFC 5575 BGP Flowspec Filter:</div>
-            <pre>${att.bgp_flowspec_rule}</pre>
-          </div>
-        ` : ''}
       `).join('');
     }
 
@@ -813,13 +847,62 @@ async function loadSecurity() {
 
 async function deployMitigation(alertId, action) {
   try {
-    const res = await fetch(`/api/v1/security/mitigate?alert_id=${alertId}&action=${action}`, { method: 'POST' });
+    const res = await fetch(`/api/v1/security/mitigate?alert_id=${encodeURIComponent(alertId)}&action=${encodeURIComponent(action)}`, { method: 'POST' });
     const data = await res.json();
-    showToast(data.message, 'success');
+    if (!res.ok) {
+      showToast(data.error || 'Mitigation dispatch failed', 'error');
+      return;
+    }
+    showToast(data.message || 'Mitigation dispatched', data.status === 'FAILED' ? 'error' : 'success');
+    refreshFlowSpecBadge();
     refreshCurrentTab();
   } catch (e) {
     showToast('Mitigation dispatch failed', 'error');
   }
+}
+
+function switchAttackVendorPreview(idx, vendor) {
+  const att = (window._lastSecurityAttacks || [])[idx];
+  const el = document.getElementById(`att-fs-preview-${idx}`);
+  if (!att || !el) return;
+  const vr = att.vendor_rules?.[vendor];
+  el.textContent = vr ? (typeof vr === 'object' ? (vr.announce || '') : String(vr)) : (att.bgp_flowspec_rule || '');
+}
+
+async function deployMitigationFromAttack(idx, actionType) {
+  const att = (window._lastSecurityAttacks || [])[idx];
+  if (!att) return;
+  try {
+    const payload = {
+      alert_id: att.alert_id,
+      target_ip: att.target_ip,
+      attack_type: att.attack_type,
+      match: att.recommended_match || { destination_prefix: att.target_ip },
+      action: { type: actionType }
+    };
+    if (actionType === 'rate-limit') payload.rate_limit_mbps = 100;
+    const res = await fetch('/api/v1/security/mitigate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || 'Mitigation failed', 'error');
+      return;
+    }
+    showToast(data.message || 'FlowSpec rule processed', data.status === 'FAILED' ? 'error' : 'success');
+    refreshFlowSpecBadge();
+    loadSecurity();
+  } catch (e) {
+    showToast('Mitigation dispatch failed', 'error');
+  }
+}
+
+function customizeAttackFlowSpec(idx) {
+  const att = (window._lastSecurityAttacks || [])[idx];
+  if (!att) return;
+  openFlowSpecRuleModal(att.recommended_match || { destination_prefix: att.target_ip }, att.recommended_action || { type: 'discard' });
 }
 
 // ================= CYBER THREAT & DDOS ATTACK SIMULATOR =================
@@ -3972,7 +4055,7 @@ function openUserEditorModal(username = null) {
   document.getElementById('ue-max-window').value = String(sc.max_time_window_minutes || 0);
   document.getElementById('ue-can-export').checked = sc.can_export_csv !== false;
 
-  const tabs = adminOptionsCache.tabs || ['overview', 'upstreams', 'pattern', 'top-talkers', 'peering', 'interfaces', 'geomap', 'security', 'qos', 'reports', 'capacity', 'billing', 'devices', 'explorer'];
+  const tabs = adminOptionsCache.tabs || ['overview', 'upstreams', 'pattern', 'top-talkers', 'peering', 'interfaces', 'geomap', 'security', 'flowspec', 'qos', 'reports', 'capacity', 'billing', 'devices', 'explorer'];
   const allowedTabs = new Set(sc.allowed_tabs || []);
   document.getElementById('ue-tabs-checks').innerHTML = tabs.map(t => `
     <label class="flex items-center space-x-1.5 text-slate-300 cursor-pointer text-[11px] font-mono">
@@ -4154,5 +4237,709 @@ async function saveAdminConfig() {
     }
   } catch (e) {
     showToast('Failed to save configuration', 'error');
+  }
+}
+
+// ================= CARRIER-GRADE BGP FLOWSPEC & RTBH CONSOLE =================
+
+let fsRulesCache = [];
+let fsPeersCache = [];
+let fsPoliciesCache = [];
+let fsCurrentRuleFilter = 'ALL';
+let fsEditingPeerId = null;
+let fsEditingPolicyId = null;
+let fsPreviewTimer = null;
+let fsLastPreviewData = null;
+let fsConfigModalData = {};
+let fsConfigModalVendor = 'huawei_vrp';
+
+function _fsEsc(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function _fsFormatTtl(expiresAt, status) {
+  if (['WITHDRAWN', 'EXPIRED'].includes(status)) return status;
+  const rem = Math.max(0, Math.floor((Number(expiresAt || 0) - Date.now() / 1000)));
+  if (rem <= 0) return 'expiring';
+  const m = Math.floor(rem / 60);
+  const s = rem % 60;
+  if (m >= 60) return `${Math.floor(m / 60)}h ${m % 60}m`;
+  return `${m}m ${String(s).padStart(2, '0')}s`;
+}
+
+function _fsMatchSummary(m) {
+  if (!m) return '--';
+  const parts = [];
+  if (m.source_prefix) parts.push(`src:${m.source_prefix}`);
+  if (m.protocols && m.protocols.length) parts.push(`proto:${m.protocols.join(',')}`);
+  if (m.destination_ports) parts.push(`dport:${m.destination_ports}`);
+  if (m.source_ports) parts.push(`sport:${m.source_ports}`);
+  if (m.tcp_flags) parts.push(`flags:${m.tcp_flags}`);
+  if (m.packet_lengths) parts.push(`len:${m.packet_lengths}`);
+  if (m.dscp) parts.push(`dscp:${m.dscp}`);
+  if (m.fragment && m.fragment.length) parts.push(`frag:${m.fragment.join(',')}`);
+  return parts.join(' · ') || 'Any L3/L4';
+}
+
+function _fsActionLabel(a) {
+  if (!a) return '--';
+  if (a.type === 'rate-limit') return `rate-limit ${a.rate_limit_mbps} Mbps`;
+  if (a.type === 'redirect-vrf') return `redirect RT ${a.redirect_rt}`;
+  if (a.type === 'redirect-ip') return `redirect ${a.redirect_next_hop}`;
+  if (a.type === 'mark-dscp') return `mark dscp ${a.dscp}`;
+  if (a.type === 'rtbh') return `RTBH (${(a.rtbh_communities || []).join(',')})`;
+  return a.type;
+}
+
+async function refreshFlowSpecBadge() {
+  try {
+    const res = await fetch('/api/v1/flowspec/status');
+    if (!res.ok) return;
+    const st = await res.json();
+    const b = document.getElementById('badge-active-mitigations');
+    const count = (st.active_rules || 0) + (st.pending_approvals || 0);
+    if (b) {
+      b.innerText = String(count);
+      b.classList.toggle('hidden', count === 0);
+    }
+  } catch (e) { }
+}
+
+async function loadFlowSpec() {
+  try {
+    const [stRes, cfgRes] = await Promise.all([
+      fetch('/api/v1/flowspec/status'),
+      fetch('/api/v1/flowspec/config')
+    ]);
+    if (!stRes.ok || !cfgRes.ok) return;
+    const st = await stRes.json();
+    const cfg = await cfgRes.json();
+
+    const modeEl = document.getElementById('fs-global-mode');
+    if (modeEl) modeEl.value = st.mode || 'DRY_RUN';
+    document.getElementById('fs-kpi-mode').innerText = st.mode || 'DRY_RUN';
+    document.getElementById('fs-kpi-speaker').innerText = `AS${st.local_asn} · RID ${st.router_id} (${st.speaker_running ? 'UP' : 'DOWN'})`;
+    document.getElementById('fs-kpi-active').innerText = `${st.active_rules} / ${st.max_active_rules}`;
+    document.getElementById('fs-kpi-dryrun').innerText = `${st.dry_run_rules} dry-run · ${st.failed_rules} failed`;
+    document.getElementById('fs-kpi-pending').innerText = String(st.pending_approvals || 0);
+    document.getElementById('fs-kpi-peers').innerText = `${st.established_peers || 0} / ${st.total_peers || 0}`;
+    document.getElementById('fs-kpi-whitelist').innerText = `${st.whitelist_count || 0} whitelisted prefixes`;
+
+    const badge = document.getElementById('badge-active-mitigations');
+    const total = (st.active_rules || 0) + (st.pending_approvals || 0);
+    if (badge) {
+      badge.innerText = String(total);
+      badge.classList.toggle('hidden', total === 0);
+    }
+
+    // Populate global guardrails form
+    const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v ?? ''; };
+    const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
+    setVal('fs-cfg-asn', cfg.local_asn);
+    setVal('fs-cfg-rid', cfg.router_id);
+    setVal('fs-cfg-scan', cfg.scan_interval_seconds);
+    setVal('fs-cfg-listen-port', cfg.listen_port);
+    setChk('fs-cfg-listen-en', cfg.listen_enabled);
+    setVal('fs-cfg-rtbh-v4', cfg.rtbh_next_hop_v4);
+    setVal('fs-cfg-rtbh-v6', cfg.rtbh_next_hop_v6);
+    setVal('fs-cfg-rate', cfg.default_rate_limit_mbps);
+    setVal('fs-cfg-ttl', cfg.default_ttl_minutes);
+    setVal('fs-cfg-rtbh-comms', (cfg.rtbh_communities || []).join(', '));
+    setVal('fs-cfg-max-rules', cfg.max_active_rules);
+    setVal('fs-cfg-min-v4', cfg.min_ipv4_prefix_len);
+    setVal('fs-cfg-min-v6', cfg.min_ipv6_prefix_len);
+    setChk('fs-cfg-protect-infra', cfg.auto_protect_infrastructure);
+    setChk('fs-cfg-auto-extend', cfg.auto_extend_while_attack_active);
+    setVal('fs-cfg-whitelist', (cfg.whitelist_prefixes || []).join(', '));
+
+    await Promise.all([
+      loadFlowSpecRules(fsCurrentRuleFilter),
+      loadFlowSpecPeers(),
+      loadFlowSpecPolicies(),
+      loadFlowSpecAudit()
+    ]);
+  } catch (e) {
+    console.error('Failed to load FlowSpec:', e);
+  }
+}
+
+function switchFlowSpecSubTab(name) {
+  ['rules', 'peers', 'policies', 'audit'].forEach(t => {
+    document.getElementById(`fs-panel-${t}`)?.classList.toggle('hidden', t !== name);
+    const btn = document.getElementById(`fs-subtab-${t}`);
+    if (btn) {
+      btn.className = t === name
+        ? 'px-3 py-1.5 rounded-lg text-xs font-bold bg-cyan-600/20 text-cyan-300 border border-cyan-500/40'
+        : 'px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800/70 text-slate-400 border border-slate-700 hover:text-white';
+    }
+  });
+}
+
+async function changeFlowSpecMode(mode) {
+  try {
+    const res = await fetch('/api/v1/flowspec/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode })
+    });
+    const data = await res.json();
+    if (!res.ok) { showToast(data.error || 'Failed to update mode', 'error'); return; }
+    showToast(`FlowSpec mode set to ${mode}`, 'success');
+    loadFlowSpec();
+  } catch (e) { showToast('Failed to update FlowSpec mode', 'error'); }
+}
+
+async function saveFlowSpecGlobalConfig() {
+  const payload = {
+    local_asn: parseInt(document.getElementById('fs-cfg-asn').value, 10),
+    router_id: document.getElementById('fs-cfg-rid').value.trim(),
+    scan_interval_seconds: parseInt(document.getElementById('fs-cfg-scan').value, 10),
+    listen_port: parseInt(document.getElementById('fs-cfg-listen-port').value, 10),
+    listen_enabled: !!document.getElementById('fs-cfg-listen-en').checked,
+    rtbh_next_hop_v4: document.getElementById('fs-cfg-rtbh-v4').value.trim(),
+    rtbh_next_hop_v6: document.getElementById('fs-cfg-rtbh-v6').value.trim(),
+    default_rate_limit_mbps: parseFloat(document.getElementById('fs-cfg-rate').value),
+    default_ttl_minutes: parseInt(document.getElementById('fs-cfg-ttl').value, 10),
+    rtbh_communities: _splitCsv(document.getElementById('fs-cfg-rtbh-comms').value),
+    max_active_rules: parseInt(document.getElementById('fs-cfg-max-rules').value, 10),
+    min_ipv4_prefix_len: parseInt(document.getElementById('fs-cfg-min-v4').value, 10),
+    min_ipv6_prefix_len: parseInt(document.getElementById('fs-cfg-min-v6').value, 10),
+    auto_protect_infrastructure: !!document.getElementById('fs-cfg-protect-infra').checked,
+    auto_extend_while_attack_active: !!document.getElementById('fs-cfg-auto-extend').checked,
+    whitelist_prefixes: _splitCsv(document.getElementById('fs-cfg-whitelist').value)
+  };
+  try {
+    const res = await fetch('/api/v1/flowspec/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) { showToast(data.error || 'Failed to save guardrails', 'error'); return; }
+    showToast('FlowSpec guardrails & BGP settings saved', 'success');
+    loadFlowSpec();
+  } catch (e) { showToast('Failed to save guardrails', 'error'); }
+}
+
+async function loadFlowSpecRules(status = 'ALL') {
+  fsCurrentRuleFilter = status;
+  document.querySelectorAll('.fs-filter-btn').forEach(b => {
+    const active = b.dataset.status === status;
+    b.className = active
+      ? 'fs-filter-btn px-2.5 py-1 rounded bg-cyan-600/20 text-cyan-300 border border-cyan-500/30 font-semibold'
+      : 'fs-filter-btn px-2.5 py-1 rounded bg-slate-800 text-slate-400 border border-slate-700';
+  });
+  const res = await fetch(`/api/v1/flowspec/rules?status=${encodeURIComponent(status)}`);
+  if (!res.ok) return;
+  const data = await res.json();
+  fsRulesCache = data.rules || [];
+  const tbody = document.getElementById('table-fs-rules');
+  if (!tbody) return;
+  if (fsRulesCache.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="8" class="py-5 text-center text-slate-500">No matching FlowSpec / RTBH rules.</td></tr>';
+    return;
+  }
+  const stColor = {
+    ACTIVE: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+    PENDING_APPROVAL: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
+    DRY_RUN: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40',
+    FAILED: 'bg-red-500/20 text-red-300 border-red-500/40',
+    WITHDRAWN: 'bg-slate-800 text-slate-400 border-slate-700',
+    EXPIRED: 'bg-slate-800 text-slate-500 border-slate-700'
+  };
+  const isAdmin = currentUser && currentUser.role === 'admin';
+  tbody.innerHTML = fsRulesCache.map(r => {
+    const deliv = r.delivery || [];
+    const okCount = deliv.filter(d => d.ok).length;
+    const delivText = deliv.length ? `${okCount}/${deliv.length} OK` : '--';
+    return `
+      <tr class="hover:bg-slate-800/40">
+        <td class="py-2.5 text-cyan-300">${_fsEsc(r.rule_id)}</td>
+        <td class="py-2.5"><span class="px-2 py-0.5 rounded text-[10px] font-bold border ${stColor[r.status] || stColor.WITHDRAWN}">${_fsEsc(r.status)}</span></td>
+        <td class="py-2.5 text-white font-semibold">${_fsEsc(r.match?.destination_prefix)}</td>
+        <td class="py-2.5 text-slate-300 text-[11px]">${_fsEsc(_fsMatchSummary(r.match))}</td>
+        <td class="py-2.5 text-amber-300 text-[11px]">${_fsEsc(_fsActionLabel(r.action))}</td>
+        <td class="py-2.5 text-slate-400">${_fsEsc(_fsFormatTtl(r.expires_at, r.status))}</td>
+        <td class="py-2.5 ${okCount > 0 ? 'text-emerald-400' : 'text-slate-500'}">${_fsEsc(delivText)}</td>
+        <td class="py-2.5 text-right whitespace-nowrap space-x-1">
+          <button onclick="viewFlowSpecRuleConfigs('${_fsEsc(r.rule_id)}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 text-[10px] border border-slate-700">Config</button>
+          ${isAdmin && ['PENDING_APPROVAL', 'DRY_RUN', 'FAILED'].includes(r.status) ? `<button onclick="approveFlowSpecRule('${_fsEsc(r.rule_id)}')" class="px-2 py-1 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-[10px] font-bold">Deploy</button>` : ''}
+          ${isAdmin && ['ACTIVE', 'DRY_RUN'].includes(r.status) ? `<button onclick="extendFlowSpecRule('${_fsEsc(r.rule_id)}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] border border-slate-700">+15m</button>` : ''}
+          ${isAdmin && ['ACTIVE', 'PENDING_APPROVAL', 'DRY_RUN'].includes(r.status) ? `<button onclick="withdrawFlowSpecRule('${_fsEsc(r.rule_id)}')" class="px-2 py-1 rounded bg-red-600/80 hover:bg-red-600 text-white text-[10px] font-bold">Withdraw</button>` : ''}
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+async function approveFlowSpecRule(ruleId) {
+  const res = await fetch(`/api/v1/flowspec/rules/${encodeURIComponent(ruleId)}/approve`, { method: 'POST' });
+  const data = await res.json();
+  if (!res.ok) { showToast(data.error || 'Deploy failed', 'error'); return; }
+  showToast(`Rule ${ruleId}: ${data.rule?.status}`, data.rule?.status === 'ACTIVE' ? 'success' : 'error');
+  loadFlowSpec();
+}
+
+async function extendFlowSpecRule(ruleId) {
+  const res = await fetch(`/api/v1/flowspec/rules/${encodeURIComponent(ruleId)}/extend`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ extra_minutes: 15 })
+  });
+  if (res.ok) { showToast(`Extended ${ruleId} by +15m`, 'success'); loadFlowSpec(); }
+}
+
+async function withdrawFlowSpecRule(ruleId) {
+  const res = await fetch(`/api/v1/flowspec/rules/${encodeURIComponent(ruleId)}/withdraw`, { method: 'POST' });
+  const data = await res.json();
+  if (!res.ok) { showToast(data.error || 'Withdraw failed', 'error'); return; }
+  showToast(`Rule ${ruleId} withdrawn`, 'success');
+  loadFlowSpec();
+}
+
+async function emergencyWithdrawAllFlowSpec() {
+  if (!confirm('EMERGENCY KILL SWITCH: Withdraw ALL active and pending BGP FlowSpec & RTBH rules from all routers?')) return;
+  const res = await fetch('/api/v1/flowspec/withdraw-all', { method: 'POST' });
+  const data = await res.json();
+  if (!res.ok) { showToast(data.error || 'Failed', 'error'); return; }
+  showToast(`Emergency withdraw complete: ${data.withdrawn_count} rule(s) removed.`, 'success');
+  loadFlowSpec();
+}
+
+function viewFlowSpecRuleConfigs(ruleId) {
+  const rule = fsRulesCache.find(r => r.rule_id === ruleId);
+  if (!rule) return;
+  openFlowSpecConfigModal(`Rule ${ruleId} (${rule.match?.destination_prefix}) — Router Configs`, rule.vendor_configs || {}, 'exabgp');
+}
+
+// -------- Peers --------
+
+async function loadFlowSpecPeers() {
+  const res = await fetch('/api/v1/flowspec/peers');
+  if (!res.ok) return;
+  const data = await res.json();
+  fsPeersCache = data.peers || [];
+  const tbody = document.getElementById('table-fs-peers');
+  if (!tbody) return;
+  if (fsPeersCache.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="8" class="py-5 text-center text-slate-500">No router peers configured yet.</td></tr>';
+    return;
+  }
+  const isAdmin = currentUser && currentUser.role === 'admin';
+  tbody.innerHTML = fsPeersCache.map(p => {
+    const bs = p.bgp_session || {};
+    const stLabel = p.transport === 'native_bgp' ? (bs.state || 'IDLE') : p.transport.toUpperCase();
+    const stCls = stLabel === 'ESTABLISHED' ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' : (stLabel === 'IDLE' ? 'bg-slate-800 text-slate-400 border-slate-700' : 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40');
+    const fams = (bs.negotiated_families || []).join(', ') || (p.capabilities?.ipv4_flowspec ? 'v4-FS' : '') + (p.capabilities?.ipv6_flowspec ? ' v6-FS' : '');
+    return `
+      <tr class="hover:bg-slate-800/40">
+        <td class="py-2.5 text-white font-semibold">${_fsEsc(p.name)} ${p.enabled ? '' : '<span class="text-[10px] text-slate-500">(disabled)</span>'}</td>
+        <td class="py-2.5 text-cyan-300">${_fsEsc(p.peer_ip)}:${p.peer_port || 179}</td>
+        <td class="py-2.5 text-slate-300">AS${p.remote_asn}</td>
+        <td class="py-2.5 text-slate-300 text-[11px]">${_fsEsc(p.vendor)} / ${_fsEsc(p.transport)}</td>
+        <td class="py-2.5"><span class="px-2 py-0.5 rounded text-[10px] font-bold border ${stCls}">${_fsEsc(stLabel)}</span></td>
+        <td class="py-2.5 text-slate-400 text-[11px]">${_fsEsc(fams.trim() || '--')}</td>
+        <td class="py-2.5 text-emerald-400">${bs.updates_tx ?? 0}</td>
+        <td class="py-2.5 text-right whitespace-nowrap space-x-1">
+          <button onclick="showPeerRouterConfig('${_fsEsc(p.peer_id)}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 text-[10px] border border-slate-700">Router Config</button>
+          ${isAdmin ? `<button onclick="testFlowSpecPeer('${_fsEsc(p.peer_id)}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 text-[10px] border border-slate-700">Test</button>` : ''}
+          ${isAdmin ? `<button onclick="openFlowSpecPeerModal('${_fsEsc(p.peer_id)}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] border border-slate-700">Edit</button>` : ''}
+          ${isAdmin ? `<button onclick="deleteFlowSpecPeer('${_fsEsc(p.peer_id)}')" class="px-2 py-1 rounded bg-red-600/70 hover:bg-red-600 text-white text-[10px]">Del</button>` : ''}
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function onFlowSpecTransportChange() {
+  const tr = document.getElementById('fsp-transport').value;
+  document.getElementById('fsp-pipe-wrap')?.classList.toggle('hidden', tr !== 'exabgp_pipe');
+  document.getElementById('fsp-ssh-wrap')?.classList.toggle('hidden', tr !== 'ssh_cli');
+}
+
+function openFlowSpecPeerModal(peerId = null) {
+  fsEditingPeerId = peerId;
+  const p = peerId ? fsPeersCache.find(x => x.peer_id === peerId) : null;
+  document.getElementById('fsp-modal-title').innerText = p ? `Edit Peer: ${p.name}` : 'Add FlowSpec Router Peer';
+  document.getElementById('fsp-name').value = p?.name || '';
+  document.getElementById('fsp-ip').value = p?.peer_ip || '';
+  document.getElementById('fsp-asn').value = p?.remote_asn || 65001;
+  document.getElementById('fsp-port').value = p?.peer_port || 179;
+  document.getElementById('fsp-vendor').value = p?.vendor || 'huawei_vrp';
+  document.getElementById('fsp-transport').value = p?.transport || 'native_bgp';
+  document.getElementById('fsp-pipe').value = p?.pipe_path || '';
+  document.getElementById('fsp-ssh-user').value = p?.ssh_username || '';
+  document.getElementById('fsp-ssh-pass').value = '';
+  document.getElementById('fsp-ssh-port').value = p?.ssh_port || 22;
+  document.getElementById('fsp-cap-v4').checked = p ? (p.capabilities?.ipv4_flowspec !== false) : true;
+  document.getElementById('fsp-cap-v6').checked = p ? (p.capabilities?.ipv6_flowspec !== false) : true;
+  document.getElementById('fsp-cap-rtbh').checked = p ? (p.capabilities?.rtbh !== false) : true;
+  document.getElementById('fsp-enabled').checked = p ? !!p.enabled : true;
+  onFlowSpecTransportChange();
+  document.getElementById('modal-flowspec-peer')?.classList.remove('hidden');
+}
+
+function closeFlowSpecPeerModal() {
+  document.getElementById('modal-flowspec-peer')?.classList.add('hidden');
+  fsEditingPeerId = null;
+}
+
+async function saveFlowSpecPeer() {
+  const payload = {
+    name: document.getElementById('fsp-name').value.trim(),
+    peer_ip: document.getElementById('fsp-ip').value.trim(),
+    remote_asn: parseInt(document.getElementById('fsp-asn').value, 10),
+    peer_port: parseInt(document.getElementById('fsp-port').value, 10),
+    vendor: document.getElementById('fsp-vendor').value,
+    transport: document.getElementById('fsp-transport').value,
+    pipe_path: document.getElementById('fsp-pipe').value.trim(),
+    ssh_username: document.getElementById('fsp-ssh-user').value.trim(),
+    ssh_password: document.getElementById('fsp-ssh-pass').value,
+    ssh_port: parseInt(document.getElementById('fsp-ssh-port').value, 10) || 22,
+    capabilities: {
+      ipv4_flowspec: !!document.getElementById('fsp-cap-v4').checked,
+      ipv6_flowspec: !!document.getElementById('fsp-cap-v6').checked,
+      rtbh: !!document.getElementById('fsp-cap-rtbh').checked
+    },
+    enabled: !!document.getElementById('fsp-enabled').checked
+  };
+  const url = fsEditingPeerId ? `/api/v1/flowspec/peers/${encodeURIComponent(fsEditingPeerId)}` : '/api/v1/flowspec/peers';
+  const method = fsEditingPeerId ? 'PUT' : 'POST';
+  const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  const data = await res.json();
+  if (!res.ok) { showToast(data.error || 'Failed to save peer', 'error'); return; }
+  showToast('Router peer saved', 'success');
+  closeFlowSpecPeerModal();
+  loadFlowSpec();
+}
+
+async function deleteFlowSpecPeer(peerId) {
+  if (!confirm('Delete this FlowSpec router peer?')) return;
+  const res = await fetch(`/api/v1/flowspec/peers/${encodeURIComponent(peerId)}`, { method: 'DELETE' });
+  if (res.ok) { showToast('Peer deleted', 'success'); loadFlowSpec(); }
+}
+
+async function testFlowSpecPeer(peerId) {
+  const res = await fetch(`/api/v1/flowspec/peers/${encodeURIComponent(peerId)}/test`, { method: 'POST' });
+  const data = await res.json();
+  showToast(`${data.status}: ${data.message}`, data.ok ? 'success' : 'error');
+}
+
+async function showPeerRouterConfig(peerId) {
+  const res = await fetch(`/api/v1/flowspec/peers/${encodeURIComponent(peerId)}/router-config`);
+  if (!res.ok) return;
+  const data = await res.json();
+  openFlowSpecConfigModal(`Router BGP Peering Guide — ${data.peer_name}`, data.configs || {}, data.vendor || 'huawei_vrp');
+}
+
+async function importDiscoveredRoutersAsPeers() {
+  const res = await fetch('/api/v1/devices?limit=100');
+  if (!res.ok) return;
+  const data = await res.json();
+  const existingIps = new Set(fsPeersCache.map(p => p.peer_ip));
+  const vMap = { huawei: 'huawei_vrp', cisco: 'cisco_iosxr', juniper: 'juniper_junos', nokia: 'nokia_sros', arista: 'arista_eos' };
+  let added = 0;
+  for (const d of (data.devices || [])) {
+    if (!d.ip || existingIps.has(d.ip)) continue;
+    const vLow = String(d.vendor || '').toLowerCase();
+    const vendorKey = Object.keys(vMap).find(k => vLow.includes(k));
+    const r = await fetch('/api/v1/flowspec/peers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: d.hostname || d.ip,
+        peer_ip: d.ip,
+        remote_asn: parseInt(document.getElementById('fs-cfg-asn')?.value || '65001', 10),
+        vendor: vendorKey ? vMap[vendorKey] : 'cisco_iosxr',
+        transport: 'dry_run',
+        enabled: false
+      })
+    });
+    if (r.ok) added++;
+  }
+  showToast(`Imported ${added} router(s) as disabled dry-run peers — edit to enable native BGP.`, 'success');
+  loadFlowSpec();
+}
+
+// -------- Policies --------
+
+async function loadFlowSpecPolicies() {
+  const res = await fetch('/api/v1/flowspec/policies');
+  if (!res.ok) return;
+  const data = await res.json();
+  fsPoliciesCache = data.policies || [];
+  const tbody = document.getElementById('table-fs-policies');
+  if (!tbody) return;
+  const isAdmin = currentUser && currentUser.role === 'admin';
+  tbody.innerHTML = fsPoliciesCache.map(pol => `
+    <tr class="hover:bg-slate-800/40">
+      <td class="py-2.5 text-slate-400">${pol.priority}</td>
+      <td class="py-2.5 text-white font-semibold">${_fsEsc(pol.name)} ${pol.enabled ? '' : '<span class="text-[10px] text-slate-500">(off)</span>'}</td>
+      <td class="py-2.5 text-cyan-300 text-[11px]">${_fsEsc((pol.protected_prefixes || []).join(', '))}</td>
+      <td class="py-2.5 text-slate-300 text-[10px]">${_fsEsc((pol.attack_vectors || []).join(', '))}</td>
+      <td class="py-2.5 text-amber-300 text-[11px]">${_fsEsc(pol.action_type)}${pol.rtbh_escalation_mbps > 0 ? ` · RTBH>=${pol.rtbh_escalation_mbps}M` : ''}</td>
+      <td class="py-2.5 text-slate-400">${pol.ttl_minutes}m</td>
+      <td class="py-2.5 text-slate-300 text-[10px]">${_fsEsc(pol.mode_override || 'GLOBAL')}</td>
+      <td class="py-2.5 text-right whitespace-nowrap space-x-1">
+        ${isAdmin ? `<button onclick="openFlowSpecPolicyModal('${_fsEsc(pol.policy_id)}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] border border-slate-700">Edit</button>` : ''}
+        ${isAdmin ? `<button onclick="deleteFlowSpecPolicy('${_fsEsc(pol.policy_id)}')" class="px-2 py-1 rounded bg-red-600/70 hover:bg-red-600 text-white text-[10px]">Del</button>` : ''}
+      </td>
+    </tr>
+  `).join('') || '<tr><td colspan="8" class="py-4 text-center text-slate-500">No policies configured.</td></tr>';
+}
+
+function openFlowSpecPolicyModal(policyId = null) {
+  fsEditingPolicyId = policyId;
+  const pol = policyId ? fsPoliciesCache.find(x => x.policy_id === policyId) : null;
+  document.getElementById('fspol-modal-title').innerText = pol ? `Edit Policy: ${pol.name}` : 'Add Protection Policy';
+  document.getElementById('fspol-name').value = pol?.name || '';
+  document.getElementById('fspol-prefixes').value = (pol?.protected_prefixes || ['0.0.0.0/0', '::/0']).join(', ');
+  document.getElementById('fspol-prio').value = pol?.priority ?? 100;
+  document.getElementById('fspol-ttl').value = pol?.ttl_minutes ?? 15;
+  document.getElementById('fspol-action').value = pol?.action_type || 'discard';
+  document.getElementById('fspol-rate').value = pol?.rate_limit_mbps ?? 100;
+  document.getElementById('fspol-rtbh-mbps').value = pol?.rtbh_escalation_mbps ?? 10000;
+  document.getElementById('fspol-mode').value = pol?.mode_override || '';
+  document.getElementById('fspol-min-mbps').value = pol?.min_trigger_mbps ?? 0;
+  document.getElementById('fspol-rt').value = pol?.redirect_rt || '';
+  document.getElementById('fspol-enabled').checked = pol ? !!pol.enabled : true;
+  const vset = new Set(pol?.attack_vectors || ['TCP_SYN', 'UDP_AMP', 'UDP_FLOOD', 'ICMP_FLOOD', 'ICMPV6_FLOOD', 'VOLUMETRIC']);
+  document.querySelectorAll('.fspol-vec').forEach(c => { c.checked = vset.has(c.value); });
+  document.getElementById('modal-flowspec-policy')?.classList.remove('hidden');
+}
+
+function closeFlowSpecPolicyModal() {
+  document.getElementById('modal-flowspec-policy')?.classList.add('hidden');
+  fsEditingPolicyId = null;
+}
+
+async function saveFlowSpecPolicy() {
+  const vectors = Array.from(document.querySelectorAll('.fspol-vec:checked')).map(c => c.value);
+  const payload = {
+    name: document.getElementById('fspol-name').value.trim(),
+    protected_prefixes: _splitCsv(document.getElementById('fspol-prefixes').value),
+    priority: parseInt(document.getElementById('fspol-prio').value, 10) || 100,
+    ttl_minutes: parseInt(document.getElementById('fspol-ttl').value, 10) || 15,
+    action_type: document.getElementById('fspol-action').value,
+    rate_limit_mbps: parseFloat(document.getElementById('fspol-rate').value) || 100,
+    rtbh_escalation_mbps: parseFloat(document.getElementById('fspol-rtbh-mbps').value) || 0,
+    mode_override: document.getElementById('fspol-mode').value,
+    min_trigger_mbps: parseFloat(document.getElementById('fspol-min-mbps').value) || 0,
+    redirect_rt: document.getElementById('fspol-rt').value.trim(),
+    attack_vectors: vectors,
+    enabled: !!document.getElementById('fspol-enabled').checked
+  };
+  const url = fsEditingPolicyId ? `/api/v1/flowspec/policies/${encodeURIComponent(fsEditingPolicyId)}` : '/api/v1/flowspec/policies';
+  const method = fsEditingPolicyId ? 'PUT' : 'POST';
+  const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  const data = await res.json();
+  if (!res.ok) { showToast(data.error || 'Failed to save policy', 'error'); return; }
+  showToast('Policy saved', 'success');
+  closeFlowSpecPolicyModal();
+  loadFlowSpecPolicies();
+}
+
+async function deleteFlowSpecPolicy(policyId) {
+  if (!confirm('Delete this protection policy?')) return;
+  const res = await fetch(`/api/v1/flowspec/policies/${encodeURIComponent(policyId)}`, { method: 'DELETE' });
+  if (res.ok) { showToast('Policy deleted', 'success'); loadFlowSpecPolicies(); }
+}
+
+// -------- Audit --------
+
+async function loadFlowSpecAudit() {
+  const res = await fetch('/api/v1/flowspec/audit?limit=100');
+  if (!res.ok) return;
+  const data = await res.json();
+  const tbody = document.getElementById('table-fs-audit');
+  if (!tbody) return;
+  tbody.innerHTML = (data.entries || []).map(e => `
+    <tr class="hover:bg-slate-800/40">
+      <td class="py-2 text-slate-400 whitespace-nowrap">${new Date(e.timestamp * 1000).toLocaleString()}</td>
+      <td class="py-2 text-cyan-300">${_fsEsc(e.actor)}</td>
+      <td class="py-2 text-amber-300 text-[10px] font-bold">${_fsEsc(e.event)}</td>
+      <td class="py-2 text-slate-400">${_fsEsc(e.rule_id || '--')}</td>
+      <td class="py-2 text-slate-200 text-[11px]">${_fsEsc(e.summary)}</td>
+    </tr>
+  `).join('') || '<tr><td colspan="5" class="py-4 text-center text-slate-500">No mitigation audit events yet.</td></tr>';
+}
+
+// -------- Rule Builder Modal --------
+
+function onFlowSpecActionChange() {
+  const a = document.getElementById('fsr-action').value;
+  document.getElementById('fsr-param-rate')?.classList.toggle('hidden', a !== 'rate-limit');
+  document.getElementById('fsr-param-rt')?.classList.toggle('hidden', a !== 'redirect-vrf');
+  document.getElementById('fsr-param-nh')?.classList.toggle('hidden', a !== 'redirect-ip');
+  document.getElementById('fsr-param-dscp')?.classList.toggle('hidden', a !== 'mark-dscp');
+}
+
+function openFlowSpecRuleModal(match = {}, action = { type: 'discard' }) {
+  document.getElementById('fsr-dst').value = match.destination_prefix || '';
+  document.getElementById('fsr-src').value = match.source_prefix || '';
+  document.getElementById('fsr-proto').value = Array.isArray(match.protocols) ? match.protocols.join(',') : (match.protocols || '');
+  document.getElementById('fsr-flags').value = match.tcp_flags || '';
+  document.getElementById('fsr-dports').value = match.destination_ports || '';
+  document.getElementById('fsr-sports').value = match.source_ports || '';
+  document.getElementById('fsr-pktlen').value = match.packet_lengths || '';
+  document.getElementById('fsr-dscp').value = match.dscp || '';
+  document.getElementById('fsr-frag').value = Array.isArray(match.fragment) ? (match.fragment[0] || '') : (match.fragment || '');
+  document.getElementById('fsr-ttl').value = 15;
+  document.getElementById('fsr-action').value = action.type || 'discard';
+  if (action.rate_limit_mbps) document.getElementById('fsr-rate').value = action.rate_limit_mbps;
+  if (action.redirect_rt) document.getElementById('fsr-rt').value = action.redirect_rt;
+  if (action.redirect_next_hop) document.getElementById('fsr-nh').value = action.redirect_next_hop;
+  if (action.dscp !== undefined) document.getElementById('fsr-action-dscp').value = action.dscp;
+  onFlowSpecActionChange();
+
+  const listEl = document.getElementById('fsr-peers-list');
+  if (listEl) {
+    listEl.innerHTML = fsPeersCache.filter(p => p.enabled).map(p => `
+      <label class="flex items-center space-x-1 px-2 py-1 rounded bg-slate-900 border border-slate-700 text-slate-300 cursor-pointer">
+        <input type="checkbox" class="fsr-peer-chk rounded bg-slate-800" value="${_fsEsc(p.peer_id)}">
+        <span>${_fsEsc(p.name)}</span>
+      </label>
+    `).join('') || '<span class="text-slate-500">No enabled peers yet — configure in Router Peers tab.</span>';
+  }
+  document.getElementById('modal-flowspec-rule')?.classList.remove('hidden');
+  previewFlowSpecRule();
+}
+
+function closeFlowSpecRuleModal() {
+  document.getElementById('modal-flowspec-rule')?.classList.add('hidden');
+}
+
+function _buildFlowSpecRulePayload() {
+  const actionType = document.getElementById('fsr-action').value;
+  const action = { type: actionType };
+  if (actionType === 'rate-limit') action.rate_limit_mbps = parseFloat(document.getElementById('fsr-rate').value) || 50;
+  if (actionType === 'redirect-vrf') action.redirect_rt = document.getElementById('fsr-rt').value.trim();
+  if (actionType === 'redirect-ip') action.redirect_next_hop = document.getElementById('fsr-nh').value.trim();
+  if (actionType === 'mark-dscp') action.dscp = parseInt(document.getElementById('fsr-action-dscp').value, 10) || 0;
+
+  const frag = document.getElementById('fsr-frag').value;
+  return {
+    match: {
+      destination_prefix: document.getElementById('fsr-dst').value.trim(),
+      source_prefix: document.getElementById('fsr-src').value.trim(),
+      protocols: document.getElementById('fsr-proto').value.trim(),
+      tcp_flags: document.getElementById('fsr-flags').value.trim(),
+      destination_ports: document.getElementById('fsr-dports').value.trim(),
+      source_ports: document.getElementById('fsr-sports').value.trim(),
+      packet_lengths: document.getElementById('fsr-pktlen').value.trim(),
+      dscp: document.getElementById('fsr-dscp').value.trim(),
+      fragment: frag ? [frag] : []
+    },
+    action,
+    ttl_minutes: parseInt(document.getElementById('fsr-ttl').value, 10) || 15,
+    target_peer_ids: Array.from(document.querySelectorAll('.fsr-peer-chk:checked')).map(c => c.value)
+  };
+}
+
+function previewFlowSpecRuleDebounced() {
+  clearTimeout(fsPreviewTimer);
+  fsPreviewTimer = setTimeout(previewFlowSpecRule, 250);
+}
+
+async function previewFlowSpecRule() {
+  const payload = _buildFlowSpecRulePayload();
+  const codeEl = document.getElementById('fsr-preview-code');
+  const hexEl = document.getElementById('fsr-preview-hex');
+  const warnEl = document.getElementById('fsr-whitelist-warn');
+  if (!payload.match.destination_prefix) {
+    if (codeEl) codeEl.textContent = 'Enter a destination prefix (IPv4 or IPv6) to preview router config...';
+    if (hexEl) hexEl.textContent = '--';
+    warnEl?.classList.add('hidden');
+    return;
+  }
+  try {
+    const res = await fetch('/api/v1/flowspec/preview', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      if (codeEl) codeEl.textContent = `Validation error: ${data.error}`;
+      return;
+    }
+    fsLastPreviewData = data.configs || {};
+    renderFlowSpecRulePreviewText();
+    if (hexEl) hexEl.textContent = fsLastPreviewData.nlri_hex || '(RTBH unicast UPDATE)';
+    if (warnEl) {
+      if (data.whitelisted) {
+        warnEl.textContent = `Guardrail warning: ${data.whitelist_reason}`;
+        warnEl.classList.remove('hidden');
+      } else {
+        warnEl.classList.add('hidden');
+      }
+    }
+  } catch (e) { }
+}
+
+function renderFlowSpecRulePreviewText() {
+  const codeEl = document.getElementById('fsr-preview-code');
+  const v = document.getElementById('fsr-preview-vendor')?.value || 'exabgp';
+  if (!codeEl || !fsLastPreviewData) return;
+  const obj = fsLastPreviewData[v];
+  codeEl.textContent = obj ? (typeof obj === 'object' ? (obj.announce || '') : String(obj)) : '';
+}
+
+async function submitFlowSpecRule(mode) {
+  const payload = _buildFlowSpecRulePayload();
+  payload.mode = mode;
+  try {
+    const res = await fetch('/api/v1/flowspec/rules', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) { showToast(data.error || 'Failed to create rule', 'error'); return; }
+    showToast(`Rule ${data.rule?.rule_id}: ${data.rule?.status}`, data.rule?.status === 'FAILED' ? 'error' : 'success');
+    closeFlowSpecRuleModal();
+    loadFlowSpec();
+  } catch (e) { showToast('Failed to submit rule', 'error'); }
+}
+
+// -------- Vendor Config Viewer Modal --------
+
+function openFlowSpecConfigModal(title, configsMap, initialVendor) {
+  fsConfigModalData = configsMap || {};
+  const keys = Object.keys(fsConfigModalData).filter(k => k !== 'nlri_hex');
+  fsConfigModalVendor = keys.includes(initialVendor) ? initialVendor : (keys[0] || '');
+  document.getElementById('fscv-title').innerText = title;
+  const tabsEl = document.getElementById('fscv-vendor-tabs');
+  tabsEl.innerHTML = keys.map(k => `
+    <button onclick="selectFlowSpecConfigVendor('${_fsEsc(k)}')" data-vendor="${_fsEsc(k)}" class="fscv-tab px-2.5 py-1 rounded text-[11px] font-semibold border ${k === fsConfigModalVendor ? 'bg-cyan-600/20 text-cyan-300 border-cyan-500/40' : 'bg-slate-800 text-slate-400 border-slate-700'}">${_fsEsc(k)}</button>
+  `).join('');
+  selectFlowSpecConfigVendor(fsConfigModalVendor);
+  document.getElementById('modal-flowspec-config-view')?.classList.remove('hidden');
+}
+
+function selectFlowSpecConfigVendor(vendor) {
+  fsConfigModalVendor = vendor;
+  document.querySelectorAll('.fscv-tab').forEach(b => {
+    const active = b.dataset.vendor === vendor;
+    b.className = active
+      ? 'fscv-tab px-2.5 py-1 rounded text-[11px] font-semibold border bg-cyan-600/20 text-cyan-300 border-cyan-500/40'
+      : 'fscv-tab px-2.5 py-1 rounded text-[11px] font-semibold border bg-slate-800 text-slate-400 border-slate-700';
+  });
+  const val = fsConfigModalData[vendor];
+  const codeEl = document.getElementById('fscv-code');
+  if (codeEl) {
+    if (typeof val === 'object' && val !== null) {
+      codeEl.textContent = `# === ANNOUNCE ===\n${val.announce || ''}\n\n# === WITHDRAW ===\n${val.withdraw || ''}`;
+    } else {
+      codeEl.textContent = String(val || '');
+    }
+  }
+}
+
+function closeFlowSpecConfigModal() {
+  document.getElementById('modal-flowspec-config-view')?.classList.add('hidden');
+}
+
+async function copyFlowSpecConfigText() {
+  const txt = document.getElementById('fscv-code')?.textContent || '';
+  try {
+    await navigator.clipboard.writeText(txt);
+    showToast('Router configuration copied to clipboard', 'success');
+  } catch (e) {
+    showToast('Select text and copy manually', 'error');
   }
 }

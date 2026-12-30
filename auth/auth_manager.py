@@ -31,6 +31,7 @@ ALL_USER_TABS: List[str] = [
     "interfaces",
     "geomap",
     "security",
+    "flowspec",
     "qos",
     "reports",
     "capacity",

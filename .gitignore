@@ -60,6 +60,12 @@ data/*.log
 *.cert
 data/users.json
 data/users.json.tmp
+data/flowspec_config.json
+data/flowspec_config.json.tmp
+data/flowspec_rules.json
+data/flowspec_rules.json.tmp
+data/flowspec_audit.json
+data/flowspec_audit.json.tmp
 *.crt
 secrets.yaml
 

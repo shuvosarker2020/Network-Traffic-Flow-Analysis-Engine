@@ -207,6 +207,13 @@
           <span id="badge-active-attacks" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-red-500/20 text-red-400 border border-red-500/30">0</span>
         </div>
       </button>
+      <button onclick="switchTab('flowspec')" id="nav-flowspec" data-tab-id="flowspec" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
+        <i class="fa-solid fa-shield-virus text-cyan-400 w-5"></i>
+        <div class="flex items-center justify-between w-full">
+          <span>FlowSpec &amp; RTBH</span>
+          <span id="badge-active-mitigations" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">0</span>
+        </div>
+      </button>
       <button onclick="switchTab('qos')" id="nav-qos" data-tab-id="qos" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
         <i class="fa-solid fa-sliders text-indigo-400 w-5"></i>
         <span>QoS / CBQoS Tagging</span>
@@ -1613,6 +1620,244 @@
         </div>
       </section>
 
+      <!-- ================= TAB 6B: CARRIER-GRADE BGP FLOWSPEC & RTBH ================= -->
+      <section id="tab-flowspec" class="tab-pane hidden space-y-6">
+        <div class="glass-card p-5 rounded-xl border border-cyan-500/30 bg-gradient-to-br from-slate-900 via-slate-900 to-cyan-950/20 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div class="space-y-1">
+            <h2 class="text-lg font-bold text-white flex items-center space-x-2">
+              <i class="fa-solid fa-shield-virus text-cyan-400"></i>
+              <span>BGP FlowSpec (RFC 8955 / 8956) &amp; RTBH Mitigation Engine</span>
+            </h2>
+            <p class="text-xs text-slate-400">Automated IPv4/IPv6 DDoS mitigation, multi-vendor router push (Cisco IOS-XR, Juniper Junos, Huawei NE8000 VRP, Nokia SR OS, Arista EOS, ExaBGP, GoBGP), TTL auto-withdrawal &amp; safety guardrails.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <div data-admin-only="true" class="flex items-center space-x-2 bg-slate-950/80 border border-slate-700 rounded-lg px-2.5 py-1.5">
+              <span class="text-[11px] text-slate-400 font-semibold uppercase">Mode</span>
+              <select id="fs-global-mode" onchange="changeFlowSpecMode(this.value)" class="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs font-bold text-cyan-300 outline-none">
+                <option value="DISABLED">DISABLED</option>
+                <option value="DRY_RUN">DRY RUN</option>
+                <option value="MANUAL_APPROVAL">MANUAL APPROVAL</option>
+                <option value="AUTO_MITIGATE">AUTO MITIGATE</option>
+              </select>
+            </div>
+            <button data-admin-only="true" onclick="openFlowSpecRuleModal()" class="px-3 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center space-x-1.5 transition shadow-lg shadow-cyan-600/20">
+              <i class="fa-solid fa-plus"></i>
+              <span>New FlowSpec / RTBH Rule</span>
+            </button>
+            <button data-admin-only="true" onclick="emergencyWithdrawAllFlowSpec()" class="px-3 py-2 rounded-lg bg-red-600/80 hover:bg-red-600 text-white text-xs font-bold flex items-center space-x-1.5 border border-red-500/40 transition">
+              <i class="fa-solid fa-power-off"></i>
+              <span>Withdraw All</span>
+            </button>
+            <button onclick="loadFlowSpec()" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition">
+              <i class="fa-solid fa-rotate"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- KPI Row -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div class="glass-card p-4 rounded-xl border-l-4 border-l-cyan-500">
+            <div class="text-[11px] font-semibold text-slate-400 uppercase">Engine Mode &amp; Speaker</div>
+            <div class="text-xl font-bold text-cyan-300 mt-1" id="fs-kpi-mode">--</div>
+            <div class="text-[11px] text-slate-400 mt-1 font-mono" id="fs-kpi-speaker">AS-- · RID --</div>
+          </div>
+          <div class="glass-card p-4 rounded-xl border-l-4 border-l-emerald-500">
+            <div class="text-[11px] font-semibold text-slate-400 uppercase">Active Rules / TCAM Cap</div>
+            <div class="text-xl font-bold text-emerald-400 mt-1" id="fs-kpi-active">0 / 200</div>
+            <div class="text-[11px] text-slate-400 mt-1" id="fs-kpi-dryrun">0 dry-run · 0 failed</div>
+          </div>
+          <div class="glass-card p-4 rounded-xl border-l-4 border-l-amber-500">
+            <div class="text-[11px] font-semibold text-slate-400 uppercase">Pending Approvals</div>
+            <div class="text-xl font-bold text-amber-400 mt-1" id="fs-kpi-pending">0</div>
+            <div class="text-[11px] text-slate-400 mt-1">Awaiting operator sign-off</div>
+          </div>
+          <div class="glass-card p-4 rounded-xl border-l-4 border-l-purple-500">
+            <div class="text-[11px] font-semibold text-slate-400 uppercase">Router Peers</div>
+            <div class="text-xl font-bold text-purple-300 mt-1" id="fs-kpi-peers">0 / 0</div>
+            <div class="text-[11px] text-slate-400 mt-1" id="fs-kpi-whitelist">0 whitelisted prefixes</div>
+          </div>
+        </div>
+
+        <!-- Sub-Tab Navigation -->
+        <div class="flex flex-wrap gap-2 border-b border-slate-800 pb-2">
+          <button onclick="switchFlowSpecSubTab('rules')" id="fs-subtab-rules" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-cyan-600/20 text-cyan-300 border border-cyan-500/40">Active &amp; Pending Rules</button>
+          <button onclick="switchFlowSpecSubTab('peers')" id="fs-subtab-peers" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800/70 text-slate-400 border border-slate-700 hover:text-white">Router Peers &amp; BGP Sessions</button>
+          <button onclick="switchFlowSpecSubTab('policies')" id="fs-subtab-policies" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800/70 text-slate-400 border border-slate-700 hover:text-white">Protection Policies &amp; Guardrails</button>
+          <button onclick="switchFlowSpecSubTab('audit')" id="fs-subtab-audit" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800/70 text-slate-400 border border-slate-700 hover:text-white">Mitigation Audit Log</button>
+        </div>
+
+        <!-- Sub-Panel 1: Rules -->
+        <div id="fs-panel-rules" class="glass-card p-5 rounded-xl space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap gap-1.5 text-[11px]">
+              <button onclick="loadFlowSpecRules('ALL')" class="fs-filter-btn px-2.5 py-1 rounded bg-cyan-600/20 text-cyan-300 border border-cyan-500/30 font-semibold" data-status="ALL">All</button>
+              <button onclick="loadFlowSpecRules('ACTIVE')" class="fs-filter-btn px-2.5 py-1 rounded bg-slate-800 text-slate-400 border border-slate-700" data-status="ACTIVE">ACTIVE</button>
+              <button onclick="loadFlowSpecRules('PENDING_APPROVAL')" class="fs-filter-btn px-2.5 py-1 rounded bg-slate-800 text-slate-400 border border-slate-700" data-status="PENDING_APPROVAL">PENDING</button>
+              <button onclick="loadFlowSpecRules('DRY_RUN')" class="fs-filter-btn px-2.5 py-1 rounded bg-slate-800 text-slate-400 border border-slate-700" data-status="DRY_RUN">DRY_RUN</button>
+              <button onclick="loadFlowSpecRules('FAILED')" class="fs-filter-btn px-2.5 py-1 rounded bg-slate-800 text-slate-400 border border-slate-700" data-status="FAILED">FAILED</button>
+              <button onclick="loadFlowSpecRules('WITHDRAWN')" class="fs-filter-btn px-2.5 py-1 rounded bg-slate-800 text-slate-400 border border-slate-700" data-status="WITHDRAWN">WITHDRAWN</button>
+              <button onclick="loadFlowSpecRules('EXPIRED')" class="fs-filter-btn px-2.5 py-1 rounded bg-slate-800 text-slate-400 border border-slate-700" data-status="EXPIRED">EXPIRED</button>
+            </div>
+            <span class="text-[11px] text-slate-500">Rules auto-withdraw when TTL expires</span>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs">
+              <thead>
+                <tr class="text-slate-400 border-b border-slate-800">
+                  <th class="pb-2">Rule ID</th>
+                  <th class="pb-2">Status</th>
+                  <th class="pb-2">Target Prefix</th>
+                  <th class="pb-2">Match Signature</th>
+                  <th class="pb-2">Action</th>
+                  <th class="pb-2">TTL Remaining</th>
+                  <th class="pb-2">Delivery</th>
+                  <th class="pb-2 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="table-fs-rules" class="divide-y divide-slate-800/60 font-mono">
+                <tr><td colspan="8" class="py-5 text-center text-slate-500">No FlowSpec or RTBH rules yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Sub-Panel 2: Peers -->
+        <div id="fs-panel-peers" class="hidden glass-card p-5 rounded-xl space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-bold text-white">Border Router FlowSpec &amp; RTBH Peers</h3>
+              <p class="text-xs text-slate-400">Configure native BGP-4 FlowSpec sessions, ExaBGP pipes, GoBGP CLI, or vendor SSH push targets.</p>
+            </div>
+            <div data-admin-only="true" class="flex items-center gap-2">
+              <button onclick="importDiscoveredRoutersAsPeers()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition">
+                <i class="fa-solid fa-download mr-1"></i>Import Discovered Routers
+              </button>
+              <button onclick="openFlowSpecPeerModal()" class="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition">
+                <i class="fa-solid fa-plus mr-1"></i>Add Router Peer
+              </button>
+            </div>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs">
+              <thead>
+                <tr class="text-slate-400 border-b border-slate-800">
+                  <th class="pb-2">Peer Name</th>
+                  <th class="pb-2">IP / Port</th>
+                  <th class="pb-2">Remote ASN</th>
+                  <th class="pb-2">Vendor / Transport</th>
+                  <th class="pb-2">Session State</th>
+                  <th class="pb-2">AFI / SAFI</th>
+                  <th class="pb-2">TX Updates</th>
+                  <th class="pb-2 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="table-fs-peers" class="divide-y divide-slate-800/60 font-mono">
+                <tr><td colspan="8" class="py-5 text-center text-slate-500">No peers configured. Add a border router peer or import discovered routers.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Sub-Panel 3: Policies & Guardrails -->
+        <div id="fs-panel-policies" class="hidden space-y-5">
+          <div class="glass-card p-5 rounded-xl space-y-4">
+            <div class="flex items-center justify-between">
+              <div>
+                <h3 class="text-sm font-bold text-white">Automated Protection Policies</h3>
+                <p class="text-xs text-slate-400">Priority-ordered rules deciding action, rate-limit, RTBH escalation, and TTL per prefix &amp; vector.</p>
+              </div>
+              <button data-admin-only="true" onclick="openFlowSpecPolicyModal()" class="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition">
+                <i class="fa-solid fa-plus mr-1"></i>Add Policy
+              </button>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left text-xs">
+                <thead>
+                  <tr class="text-slate-400 border-b border-slate-800">
+                    <th class="pb-2">Prio</th>
+                    <th class="pb-2">Policy Name</th>
+                    <th class="pb-2">Protected Prefixes</th>
+                    <th class="pb-2">Vectors</th>
+                    <th class="pb-2">Action / RTBH Escalation</th>
+                    <th class="pb-2">TTL</th>
+                    <th class="pb-2">Mode</th>
+                    <th class="pb-2 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="table-fs-policies" class="divide-y divide-slate-800/60 font-mono"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div data-admin-only="true" class="glass-card p-5 rounded-xl space-y-4">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <h3 class="text-sm font-bold text-white">Global BGP Speaker, RTBH Defaults &amp; Safety Guardrails</h3>
+                <p class="text-xs text-slate-400">Changes persist locally in <code>data/flowspec_config.json</code> and live-reconcile native BGP sessions.</p>
+              </div>
+              <button onclick="saveFlowSpecGlobalConfig()" class="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition">
+                <i class="fa-solid fa-floppy-disk mr-1"></i>Save Guardrails
+              </button>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
+              <div class="bg-slate-900/60 p-4 rounded-xl border border-slate-800 space-y-2.5">
+                <h4 class="text-[11px] font-bold text-cyan-300 uppercase">Local BGP Speaker</h4>
+                <div class="grid grid-cols-2 gap-2">
+                  <div><label class="block text-slate-400 mb-1">Local ASN</label><input id="fs-cfg-asn" type="number" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-slate-200"></div>
+                  <div><label class="block text-slate-400 mb-1">Router ID</label><input id="fs-cfg-rid" type="text" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-slate-200"></div>
+                  <div><label class="block text-slate-400 mb-1">Scan Interval (s)</label><input id="fs-cfg-scan" type="number" min="5" max="120" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-slate-200"></div>
+                  <div><label class="block text-slate-400 mb-1">Listen Port</label><input id="fs-cfg-listen-port" type="number" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-slate-200"></div>
+                </div>
+                <label class="flex items-center space-x-2 text-slate-300 pt-1"><input id="fs-cfg-listen-en" type="checkbox" class="rounded bg-slate-800 border-slate-600"><span>Enable Passive BGP Listener</span></label>
+              </div>
+              <div class="bg-slate-900/60 p-4 rounded-xl border border-slate-800 space-y-2.5">
+                <h4 class="text-[11px] font-bold text-amber-300 uppercase">RTBH &amp; Default Actions</h4>
+                <div class="grid grid-cols-2 gap-2">
+                  <div><label class="block text-slate-400 mb-1">RTBH Next-Hop v4</label><input id="fs-cfg-rtbh-v4" type="text" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-slate-200"></div>
+                  <div><label class="block text-slate-400 mb-1">RTBH Next-Hop v6</label><input id="fs-cfg-rtbh-v6" type="text" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-slate-200"></div>
+                  <div><label class="block text-slate-400 mb-1">Default Rate (Mbps)</label><input id="fs-cfg-rate" type="number" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-slate-200"></div>
+                  <div><label class="block text-slate-400 mb-1">Default TTL (min)</label><input id="fs-cfg-ttl" type="number" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-slate-200"></div>
+                </div>
+                <div><label class="block text-slate-400 mb-1">RTBH Communities (comma-separated)</label><input id="fs-cfg-rtbh-comms" type="text" placeholder="65535:666" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-slate-200"></div>
+              </div>
+              <div class="bg-slate-900/60 p-4 rounded-xl border border-slate-800 space-y-2.5">
+                <h4 class="text-[11px] font-bold text-rose-300 uppercase">Safety Guardrails &amp; Whitelist</h4>
+                <div class="grid grid-cols-3 gap-2">
+                  <div><label class="block text-slate-400 mb-1">Max Rules</label><input id="fs-cfg-max-rules" type="number" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-slate-200"></div>
+                  <div><label class="block text-slate-400 mb-1">Min v4 /len</label><input id="fs-cfg-min-v4" type="number" min="8" max="32" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-slate-200"></div>
+                  <div><label class="block text-slate-400 mb-1">Min v6 /len</label><input id="fs-cfg-min-v6" type="number" min="16" max="128" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-slate-200"></div>
+                </div>
+                <label class="flex items-center space-x-2 text-slate-300"><input id="fs-cfg-protect-infra" type="checkbox" class="rounded bg-slate-800 border-slate-600"><span>Auto-protect routers &amp; management IPs</span></label>
+                <label class="flex items-center space-x-2 text-slate-300"><input id="fs-cfg-auto-extend" type="checkbox" class="rounded bg-slate-800 border-slate-600"><span>Auto-extend TTL while attack active</span></label>
+                <div><label class="block text-slate-400 mb-1">Whitelisted Prefixes (never block)</label><textarea id="fs-cfg-whitelist" rows="2" placeholder="10.0.0.1/32, 2001:db8::/64" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-slate-200"></textarea></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sub-Panel 4: Audit Log -->
+        <div id="fs-panel-audit" class="hidden glass-card p-5 rounded-xl space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-bold text-white">FlowSpec &amp; RTBH Mitigation Audit Trail</h3>
+            <button onclick="loadFlowSpecAudit()" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 border border-slate-700">Refresh</button>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs">
+              <thead>
+                <tr class="text-slate-400 border-b border-slate-800">
+                  <th class="pb-2">Local Time</th>
+                  <th class="pb-2">Actor</th>
+                  <th class="pb-2">Event</th>
+                  <th class="pb-2">Rule ID</th>
+                  <th class="pb-2">Summary</th>
+                </tr>
+              </thead>
+              <tbody id="table-fs-audit" class="divide-y divide-slate-800/60 font-mono"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
       <!-- ================= TAB 7: QOS & CBQOS VALIDATION ================= -->
       <section id="tab-qos" class="tab-pane hidden space-y-6">
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -2990,8 +3235,205 @@ interface 100GE1/0/1
   <!-- Notification Toast Container -->
   <div id="toast-container" class="fixed bottom-5 right-5 z-50 space-y-2"></div>
 
+  <!-- ================= MODAL: FLOWSPEC RULE BUILDER ================= -->
+  <div id="modal-flowspec-rule" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-center justify-center p-4">
+    <div class="glass-card max-w-4xl w-full rounded-2xl border border-cyan-500/40 p-6 space-y-4 max-h-[92vh] overflow-y-auto">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="text-base font-bold text-white flex items-center space-x-2">
+          <i class="fa-solid fa-shield-virus text-cyan-400"></i>
+          <span>Create / Customize BGP FlowSpec or RTBH Rule</span>
+        </h3>
+        <button onclick="closeFlowSpecRuleModal()" class="text-slate-400 hover:text-white text-xl">&times;</button>
+      </div>
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+        <div class="space-y-3">
+          <div class="grid grid-cols-2 gap-2">
+            <div><label class="block text-slate-400 mb-1">Destination Prefix (IPv4 / IPv6)</label><input id="fsr-dst" type="text" placeholder="10.0.1.50/32 or 2001:db8::1/128" oninput="previewFlowSpecRuleDebounced()" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+            <div><label class="block text-slate-400 mb-1">Source Prefix (optional)</label><input id="fsr-src" type="text" placeholder="optional CIDR" oninput="previewFlowSpecRuleDebounced()" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+            <div><label class="block text-slate-400 mb-1">Protocols</label><input id="fsr-proto" type="text" placeholder="tcp, udp, icmp, icmpv6" oninput="previewFlowSpecRuleDebounced()" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+            <div><label class="block text-slate-400 mb-1">TCP Flags</label><input id="fsr-flags" type="text" placeholder="syn & !ack" oninput="previewFlowSpecRuleDebounced()" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+            <div><label class="block text-slate-400 mb-1">Destination Ports</label><input id="fsr-dports" type="text" placeholder="443 or 80,443 or 1000-2000" oninput="previewFlowSpecRuleDebounced()" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+            <div><label class="block text-slate-400 mb-1">Source Ports</label><input id="fsr-sports" type="text" placeholder="53,123,11211" oninput="previewFlowSpecRuleDebounced()" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+            <div><label class="block text-slate-400 mb-1">Packet Length</label><input id="fsr-pktlen" type="text" placeholder=">=512 or 64-128" oninput="previewFlowSpecRuleDebounced()" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+            <div><label class="block text-slate-400 mb-1">DSCP (0-63)</label><input id="fsr-dscp" type="text" placeholder="optional" oninput="previewFlowSpecRuleDebounced()" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+            <div><label class="block text-slate-400 mb-1">Fragment</label><select id="fsr-frag" onchange="previewFlowSpecRuleDebounced()" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"><option value="">Any</option><option value="is-fragment">is-fragment</option><option value="dont-fragment">dont-fragment</option><option value="first-fragment">first-fragment</option><option value="last-fragment">last-fragment</option></select></div>
+            <div><label class="block text-slate-400 mb-1">TTL (Minutes)</label><input id="fsr-ttl" type="number" value="15" min="1" max="10080" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+          </div>
+          <div class="grid grid-cols-2 gap-2 pt-1 border-t border-slate-800">
+            <div>
+              <label class="block text-slate-400 mb-1">Mitigation Action</label>
+              <select id="fsr-action" onchange="onFlowSpecActionChange(); previewFlowSpecRuleDebounced();" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-semibold text-cyan-300">
+                <option value="discard">Discard (Drop 0 bps)</option>
+                <option value="rate-limit">Rate-Limit (Police Mbps)</option>
+                <option value="redirect-vrf">Redirect to Scrubber VRF (RT)</option>
+                <option value="redirect-ip">Redirect to Next-Hop IP</option>
+                <option value="mark-dscp">Remark DSCP</option>
+                <option value="rtbh">RTBH Blackhole (RFC 7999)</option>
+              </select>
+            </div>
+            <div id="fsr-param-rate" class="hidden"><label class="block text-slate-400 mb-1">Rate Limit (Mbps)</label><input id="fsr-rate" type="number" value="50" step="1" oninput="previewFlowSpecRuleDebounced()" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+            <div id="fsr-param-rt" class="hidden"><label class="block text-slate-400 mb-1">Redirect Route Target</label><input id="fsr-rt" type="text" placeholder="65001:666" oninput="previewFlowSpecRuleDebounced()" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+            <div id="fsr-param-nh" class="hidden"><label class="block text-slate-400 mb-1">Next-Hop IP</label><input id="fsr-nh" type="text" placeholder="10.254.0.10" oninput="previewFlowSpecRuleDebounced()" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+            <div id="fsr-param-dscp" class="hidden"><label class="block text-slate-400 mb-1">Target DSCP (0-63)</label><input id="fsr-action-dscp" type="number" value="8" min="0" max="63" oninput="previewFlowSpecRuleDebounced()" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+          </div>
+          <div id="fsr-whitelist-warn" class="hidden p-2.5 rounded-lg bg-amber-950/40 border border-amber-500/40 text-amber-300 text-[11px]"></div>
+          <div id="fsr-peer-checks" class="space-y-1">
+            <label class="block text-slate-400">Target Peers (leave unchecked for ALL enabled peers)</label>
+            <div id="fsr-peers-list" class="flex flex-wrap gap-2 text-[11px]"></div>
+          </div>
+        </div>
+        <div class="space-y-2">
+          <div class="flex items-center justify-between">
+            <label class="text-slate-300 font-semibold">Live Multi-Vendor Preview</label>
+            <select id="fsr-preview-vendor" onchange="renderFlowSpecRulePreviewText()" class="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] text-cyan-300">
+              <option value="exabgp">ExaBGP</option>
+              <option value="cisco_iosxr">Cisco IOS-XR</option>
+              <option value="juniper_junos">Juniper Junos</option>
+              <option value="huawei_vrp">Huawei NE8000 VRP</option>
+              <option value="nokia_sros">Nokia SR OS</option>
+              <option value="arista_eos">Arista EOS</option>
+              <option value="gobgp">GoBGP CLI</option>
+              <option value="frr">FRRouting</option>
+            </select>
+          </div>
+          <pre id="fsr-preview-code" class="bg-black/60 border border-slate-800 rounded-xl p-3 text-[11px] font-mono text-emerald-400 overflow-auto h-56 whitespace-pre-wrap">Enter a destination prefix to preview generated router configuration...</pre>
+          <div class="text-[10px] font-mono text-slate-500 break-all">RFC 8955/8956 NLRI Hex: <span id="fsr-preview-hex" class="text-slate-400">--</span></div>
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 border-t border-slate-800 pt-3">
+        <button onclick="closeFlowSpecRuleModal()" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold">Cancel</button>
+        <button onclick="submitFlowSpecRule('DRY_RUN')" class="px-4 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-cyan-200 text-xs font-bold">Stage Dry-Run</button>
+        <button onclick="submitFlowSpecRule('AUTO_MITIGATE')" class="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold">Deploy to Routers</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL: FLOWSPEC PEER EDITOR ================= -->
+  <div id="modal-flowspec-peer" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-center justify-center p-4">
+    <div class="glass-card max-w-xl w-full rounded-2xl border border-slate-700 p-6 space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="text-base font-bold text-white" id="fsp-modal-title">Add FlowSpec Router Peer</h3>
+        <button onclick="closeFlowSpecPeerModal()" class="text-slate-400 hover:text-white text-xl">&times;</button>
+      </div>
+      <div class="grid grid-cols-2 gap-3 text-xs">
+        <div><label class="block text-slate-400 mb-1">Peer Name</label><input id="fsp-name" type="text" placeholder="Core-Border-NE8K-01" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100"></div>
+        <div><label class="block text-slate-400 mb-1">Peer IP Address</label><input id="fsp-ip" type="text" placeholder="10.20.127.127" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+        <div><label class="block text-slate-400 mb-1">Remote ASN</label><input id="fsp-asn" type="number" value="65001" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+        <div><label class="block text-slate-400 mb-1">BGP Port</label><input id="fsp-port" type="number" value="179" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+        <div>
+          <label class="block text-slate-400 mb-1">Router Vendor</label>
+          <select id="fsp-vendor" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100">
+            <option value="huawei_vrp">Huawei NE8000 VRP</option>
+            <option value="cisco_iosxr">Cisco IOS-XR</option>
+            <option value="juniper_junos">Juniper Junos</option>
+            <option value="nokia_sros">Nokia SR OS</option>
+            <option value="arista_eos">Arista EOS</option>
+            <option value="frr">FRRouting</option>
+            <option value="exabgp">ExaBGP</option>
+            <option value="gobgp">GoBGP</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-slate-400 mb-1">Delivery Transport</label>
+          <select id="fsp-transport" onchange="onFlowSpecTransportChange()" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100">
+            <option value="native_bgp">Native BGP-4 FlowSpec (TCP)</option>
+            <option value="exabgp_pipe">ExaBGP Pipe / Internal HTTP</option>
+            <option value="gobgp_cli">GoBGP CLI</option>
+            <option value="ssh_cli">SSH CLI Push (Paramiko)</option>
+            <option value="dry_run">Dry-Run (Log Only)</option>
+          </select>
+        </div>
+        <div id="fsp-pipe-wrap" class="col-span-2 hidden"><label class="block text-slate-400 mb-1">ExaBGP Pipe Path or Local HTTP API</label><input id="fsp-pipe" type="text" placeholder="/run/exabgp.in or http://127.0.0.1:5000/" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+        <div id="fsp-ssh-wrap" class="col-span-2 hidden grid grid-cols-3 gap-2">
+          <div><label class="block text-slate-400 mb-1">SSH User</label><input id="fsp-ssh-user" type="text" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-slate-100"></div>
+          <div><label class="block text-slate-400 mb-1">SSH Password</label><input id="fsp-ssh-pass" type="password" placeholder="(unchanged if blank)" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-slate-100"></div>
+          <div><label class="block text-slate-400 mb-1">SSH Port</label><input id="fsp-ssh-port" type="number" value="22" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5 font-mono text-slate-100"></div>
+        </div>
+        <div class="col-span-2 flex flex-wrap gap-4 pt-1">
+          <label class="flex items-center space-x-1.5 text-slate-300"><input id="fsp-cap-v4" type="checkbox" checked class="rounded bg-slate-800 border-slate-600"><span>IPv4 FlowSpec</span></label>
+          <label class="flex items-center space-x-1.5 text-slate-300"><input id="fsp-cap-v6" type="checkbox" checked class="rounded bg-slate-800 border-slate-600"><span>IPv6 FlowSpec</span></label>
+          <label class="flex items-center space-x-1.5 text-slate-300"><input id="fsp-cap-rtbh" type="checkbox" checked class="rounded bg-slate-800 border-slate-600"><span>RTBH Unicast</span></label>
+          <label class="flex items-center space-x-1.5 text-emerald-300"><input id="fsp-enabled" type="checkbox" checked class="rounded bg-slate-800 border-slate-600"><span>Enabled</span></label>
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 border-t border-slate-800 pt-3">
+        <button onclick="closeFlowSpecPeerModal()" class="px-4 py-2 rounded-lg bg-slate-800 text-slate-200 text-xs font-semibold">Cancel</button>
+        <button onclick="saveFlowSpecPeer()" class="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold">Save Peer</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL: FLOWSPEC POLICY EDITOR ================= -->
+  <div id="modal-flowspec-policy" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-center justify-center p-4">
+    <div class="glass-card max-w-xl w-full rounded-2xl border border-slate-700 p-6 space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="text-base font-bold text-white" id="fspol-modal-title">Add Protection Policy</h3>
+        <button onclick="closeFlowSpecPolicyModal()" class="text-slate-400 hover:text-white text-xl">&times;</button>
+      </div>
+      <div class="grid grid-cols-2 gap-3 text-xs">
+        <div class="col-span-2"><label class="block text-slate-400 mb-1">Policy Name</label><input id="fspol-name" type="text" placeholder="Customer Prefix Auto-Mitigation" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100"></div>
+        <div class="col-span-2"><label class="block text-slate-400 mb-1">Protected Prefixes (comma-separated CIDR)</label><input id="fspol-prefixes" type="text" value="0.0.0.0/0, ::/0" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+        <div><label class="block text-slate-400 mb-1">Priority (lower runs first)</label><input id="fspol-prio" type="number" value="100" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+        <div><label class="block text-slate-400 mb-1">TTL (Minutes)</label><input id="fspol-ttl" type="number" value="15" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+        <div>
+          <label class="block text-slate-400 mb-1">Default Action</label>
+          <select id="fspol-action" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100">
+            <option value="discard">discard</option>
+            <option value="rate-limit">rate-limit</option>
+            <option value="redirect-vrf">redirect-vrf</option>
+            <option value="mark-dscp">mark-dscp</option>
+            <option value="rtbh">rtbh</option>
+          </select>
+        </div>
+        <div><label class="block text-slate-400 mb-1">Rate-Limit (Mbps)</label><input id="fspol-rate" type="number" value="100" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+        <div><label class="block text-slate-400 mb-1">RTBH Escalation (Mbps, 0=off)</label><input id="fspol-rtbh-mbps" type="number" value="10000" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+        <div>
+          <label class="block text-slate-400 mb-1">Mode Override</label>
+          <select id="fspol-mode" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100">
+            <option value="">Use Global Mode</option>
+            <option value="DRY_RUN">DRY_RUN</option>
+            <option value="MANUAL_APPROVAL">MANUAL_APPROVAL</option>
+            <option value="AUTO_MITIGATE">AUTO_MITIGATE</option>
+            <option value="DISABLED">DISABLED</option>
+          </select>
+        </div>
+        <div><label class="block text-slate-400 mb-1">Min Trigger Mbps</label><input id="fspol-min-mbps" type="number" value="0" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+        <div><label class="block text-slate-400 mb-1">Redirect VRF RT (optional)</label><input id="fspol-rt" type="text" placeholder="65001:666" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"></div>
+        <div class="col-span-2 flex flex-wrap gap-3 text-[11px]">
+          <label class="flex items-center space-x-1"><input type="checkbox" class="fspol-vec rounded bg-slate-800" value="TCP_SYN" checked><span>TCP_SYN</span></label>
+          <label class="flex items-center space-x-1"><input type="checkbox" class="fspol-vec rounded bg-slate-800" value="UDP_AMP" checked><span>UDP_AMP</span></label>
+          <label class="flex items-center space-x-1"><input type="checkbox" class="fspol-vec rounded bg-slate-800" value="UDP_FLOOD" checked><span>UDP_FLOOD</span></label>
+          <label class="flex items-center space-x-1"><input type="checkbox" class="fspol-vec rounded bg-slate-800" value="ICMP_FLOOD" checked><span>ICMP_FLOOD</span></label>
+          <label class="flex items-center space-x-1"><input type="checkbox" class="fspol-vec rounded bg-slate-800" value="ICMPV6_FLOOD" checked><span>ICMPV6_FLOOD</span></label>
+          <label class="flex items-center space-x-1"><input type="checkbox" class="fspol-vec rounded bg-slate-800" value="VOLUMETRIC" checked><span>VOLUMETRIC</span></label>
+          <label class="flex items-center space-x-1 text-emerald-300"><input id="fspol-enabled" type="checkbox" checked class="rounded bg-slate-800"><span>Enabled</span></label>
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 border-t border-slate-800 pt-3">
+        <button onclick="closeFlowSpecPolicyModal()" class="px-4 py-2 rounded-lg bg-slate-800 text-slate-200 text-xs font-semibold">Cancel</button>
+        <button onclick="saveFlowSpecPolicy()" class="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold">Save Policy</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL: VENDOR CONFIG VIEWER ================= -->
+  <div id="modal-flowspec-config-view" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-center justify-center p-4">
+    <div class="glass-card max-w-3xl w-full rounded-2xl border border-slate-700 p-6 space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="text-base font-bold text-white" id="fscv-title">Router Configuration Preview</h3>
+        <button onclick="closeFlowSpecConfigModal()" class="text-slate-400 hover:text-white text-xl">&times;</button>
+      </div>
+      <div class="flex flex-wrap gap-1.5" id="fscv-vendor-tabs"></div>
+      <pre id="fscv-code" class="bg-black/70 border border-slate-800 rounded-xl p-4 text-xs font-mono text-emerald-400 overflow-auto max-h-96 whitespace-pre-wrap"></pre>
+      <div class="flex justify-end gap-2">
+        <button onclick="copyFlowSpecConfigText()" class="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold"><i class="fa-solid fa-copy mr-1"></i>Copy Config</button>
+        <button onclick="closeFlowSpecConfigModal()" class="px-4 py-2 rounded-lg bg-slate-800 text-slate-200 text-xs font-semibold">Close</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Scripts -->
-  <script src="/static/js/charts.js?v=2.12.0"></script>
-  <script src="/static/js/app.js?v=2.12.0"></script>
+  <script src="/static/js/charts.js?v=2.13.0"></script>
+  <script src="/static/js/app.js?v=2.13.0"></script>
 </body>
 </html>

@@ -1,10 +1,10 @@
 // AegisFlow Mobile PWA Service Worker
-const CACHE_NAME = 'aegisflow-pwa-v2.12.0';
+const CACHE_NAME = 'aegisflow-pwa-v2.13.0';
 const STATIC_ASSETS = [
   '/',
   '/static/manifest.json',
-  '/static/js/app.js?v=2.12.0',
-  '/static/js/charts.js?v=2.12.0'
+  '/static/js/app.js?v=2.13.0',
+  '/static/js/charts.js?v=2.13.0'
 ];
 
 self.addEventListener('install', (event) => {
