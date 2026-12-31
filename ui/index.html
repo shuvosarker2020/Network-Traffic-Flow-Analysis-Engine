@@ -182,6 +182,10 @@
         <i class="fa-solid fa-water text-cyan-400 w-5"></i>
         <span>CDN Flow (Sankey)</span>
       </button>
+      <button onclick="jumpToPrefixPeakBW()" id="nav-prefix-bw" data-tab-id="pattern" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
+        <i class="fa-solid fa-gauge-high text-emerald-400 w-5"></i>
+        <span>Prefix Peak BW</span>
+      </button>
       <button onclick="switchTab('top-talkers')" id="nav-top-talkers" data-tab-id="top-talkers" class="nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60">
         <i class="fa-solid fa-bolt text-amber-400 w-5"></i>
         <span>Top Talkers & Apps</span>
@@ -764,6 +768,11 @@
               <span>⇄ Compare Traffic Patterns</span>
               <span class="px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-mono border border-amber-500/30">DoD · WoW · MoM</span>
             </button>
+            <button id="btn-mode-prefix-bw" onclick="switchPatternStudioMode('prefix-bw')" class="px-4 py-2 rounded-lg bg-slate-900/80 hover:bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-700/60 text-xs font-bold flex items-center space-x-2 transition">
+              <i class="fa-solid fa-gauge-high text-emerald-400"></i>
+              <span>Prefix Peak BW</span>
+              <span class="px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-mono border border-emerald-500/30">Max BW · Drill-Down</span>
+            </button>
           </div>
 
           <!-- CONTAINER 1: MULTI-VIEW FLOW STUDIO -->
@@ -1265,6 +1274,241 @@
               </div>
             </div>
           </div><!-- End #container-studio-compare -->
+
+          <!-- CONTAINER 3: PREFIX PEAK BW ANALYZER BY DATE -->
+          <div id="container-studio-prefix-bw" class="hidden space-y-4">
+            <div class="p-4 rounded-xl bg-slate-900/80 border border-emerald-500/30 space-y-3">
+              <div class="flex flex-col md:flex-row md:items-center justify-between gap-2">
+                <div>
+                  <h3 class="text-sm font-bold text-white flex items-center space-x-2">
+                    <i class="fa-solid fa-gauge-high text-emerald-400"></i>
+                    <span>Single / Multi-Prefix Max (Peak) Bandwidth Analyzer</span>
+                  </h3>
+                  <p class="text-xs text-slate-400">Shows combined coincident Max BW utilization first for your selected date (zero double-counting). Click the summary card, peak point, or any prefix row to inspect detailed conversations.</p>
+                </div>
+                <span id="pbw-status-badge" class="text-[11px] font-mono text-slate-400">Ready</span>
+              </div>
+
+              <div class="grid grid-cols-1 lg:grid-cols-12 gap-3 text-xs">
+                <div class="lg:col-span-5">
+                  <label class="block text-slate-400 font-semibold mb-1">Prefix(es) — Single or Multiple IPv4 / IPv6 CIDRs</label>
+                  <textarea id="pbw-prefixes" rows="2" placeholder="e.g. 27.147.200.0/24, 103.197.154.0/24, 2400:c980::/32" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 font-mono text-slate-100 outline-none focus:border-emerald-500"></textarea>
+                </div>
+                <div class="lg:col-span-3 space-y-1">
+                  <label class="block text-slate-400 font-semibold">Selected Date (Local Time)</label>
+                  <input type="date" id="pbw-date" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono text-slate-100 outline-none focus:border-emerald-500">
+                  <div class="flex flex-wrap gap-1 pt-0.5">
+                    <button type="button" onclick="setPbwDatePreset('today')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] border border-slate-700">Today</button>
+                    <button type="button" onclick="setPbwDatePreset('yesterday')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] border border-slate-700">Yesterday</button>
+                    <button type="button" onclick="togglePbwCustomRange()" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 text-[10px] border border-slate-700">Custom Range</button>
+                  </div>
+                </div>
+                <div class="lg:col-span-2 space-y-1">
+                  <label class="block text-slate-400 font-semibold">Direction</label>
+                  <select id="pbw-direction" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none focus:border-emerald-500">
+                    <option value="dst" selected>Destination Prefix</option>
+                    <option value="src">Source Prefix</option>
+                    <option value="both">Both (Src + Dst)</option>
+                  </select>
+                </div>
+                <div class="lg:col-span-2 space-y-1">
+                  <label class="block text-slate-400 font-semibold">Bucket Resolution</label>
+                  <select id="pbw-bucket" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none focus:border-emerald-500">
+                    <option value="0" selected>Auto</option>
+                    <option value="60">1 min (Exact Peak)</option>
+                    <option value="300">5 min</option>
+                    <option value="900">15 min</option>
+                    <option value="3600">1 hour</option>
+                  </select>
+                </div>
+              </div>
+
+              <div id="pbw-custom-range" class="hidden grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs pt-2 border-t border-slate-800">
+                <div>
+                  <label class="block text-slate-400 mb-1">Start Date &amp; Time (Local)</label>
+                  <input type="datetime-local" id="pbw-start" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100">
+                </div>
+                <div>
+                  <label class="block text-slate-400 mb-1">End Date &amp; Time (Local)</label>
+                  <input type="datetime-local" id="pbw-end" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100">
+                </div>
+              </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span class="text-[11px] text-slate-500">Respects selected multi-devices &amp; multi-interfaces from Pattern Studio filters above if set.</span>
+                <button id="btn-pbw-run" onclick="runPrefixPeakAnalysis()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center space-x-1.5 shadow-lg shadow-emerald-600/20 transition">
+                  <i class="fa-solid fa-magnifying-glass-chart"></i>
+                  <span>Analyze Max BW Utilization</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Aggregated Output (shown first; click to drill down to conversations) -->
+            <div id="pbw-results" class="hidden space-y-4">
+              <div id="pbw-agg-card" onclick="openPrefixConversations('ALL')" class="cursor-pointer group p-5 rounded-xl bg-gradient-to-br from-emerald-950/30 via-slate-900 to-cyan-950/30 border border-emerald-500/40 hover:border-cyan-400 transition shadow-xl space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex items-center space-x-2">
+                    <span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-bold uppercase">Aggregated Output</span>
+                    <span id="pbw-agg-title" class="text-sm font-bold text-white">--</span>
+                    <span id="pbw-source-badge" class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 text-[10px] font-mono">--</span>
+                  </div>
+                  <span class="text-xs font-semibold text-cyan-300 group-hover:text-cyan-200 flex items-center space-x-1">
+                    <span>Click to view detailed conversations</span>
+                    <i class="fa-solid fa-arrow-right group-hover:translate-x-0.5 transition"></i>
+                  </span>
+                </div>
+                <div class="grid grid-cols-2 md:grid-cols-5 gap-3">
+                  <div class="bg-slate-950/70 rounded-lg p-3 border border-emerald-500/30">
+                    <div class="text-[11px] text-slate-400 uppercase font-semibold">Combined Max (Peak) BW</div>
+                    <div id="pbw-kpi-max" class="text-2xl font-bold text-emerald-400 mt-1">-- Mbps</div>
+                    <div id="pbw-kpi-peak-time" class="text-[10px] text-amber-300 font-mono mt-0.5">at --</div>
+                  </div>
+                  <div class="bg-slate-950/70 rounded-lg p-3 border border-slate-800">
+                    <div class="text-[11px] text-slate-400 uppercase font-semibold">Combined Average BW</div>
+                    <div id="pbw-kpi-avg" class="text-2xl font-bold text-cyan-400 mt-1">-- Mbps</div>
+                    <div class="text-[10px] text-slate-500 mt-0.5">Across active buckets</div>
+                  </div>
+                  <div class="bg-slate-950/70 rounded-lg p-3 border border-slate-800">
+                    <div class="text-[11px] text-slate-400 uppercase font-semibold">Combined 95th Pct</div>
+                    <div id="pbw-kpi-p95" class="text-2xl font-bold text-amber-400 mt-1">-- Mbps</div>
+                    <div class="text-[10px] text-slate-500 mt-0.5">P95 coincident rate</div>
+                  </div>
+                  <div class="bg-slate-950/70 rounded-lg p-3 border border-slate-800">
+                    <div class="text-[11px] text-slate-400 uppercase font-semibold">Total Volume</div>
+                    <div id="pbw-kpi-vol" class="text-2xl font-bold text-purple-300 mt-1">-- GB</div>
+                    <div id="pbw-kpi-flows" class="text-[10px] text-slate-500 mt-0.5">-- flows</div>
+                  </div>
+                  <div class="bg-slate-950/70 rounded-lg p-3 border border-slate-800">
+                    <div class="text-[11px] text-slate-400 uppercase font-semibold">Peak Packet Rate</div>
+                    <div id="pbw-kpi-pps" class="text-2xl font-bold text-slate-100 mt-1">-- PPS</div>
+                    <div id="pbw-kpi-count" class="text-[10px] text-slate-500 mt-0.5">-- prefix(es)</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Coincident Aggregated Trend Chart -->
+              <div class="glass-card p-4 rounded-xl space-y-2">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-bold text-slate-200">Aggregated Bandwidth Trend (Local Time) — Click any point to inspect conversations around that minute</span>
+                  <span class="text-[10px] text-slate-500 font-mono" id="pbw-chart-window">--</span>
+                </div>
+                <div id="chart-prefix-peak-bw" class="w-full h-72"></div>
+              </div>
+
+              <!-- Per-Prefix Aggregated Breakdown Table -->
+              <div class="glass-card p-4 rounded-xl space-y-2">
+                <h4 class="text-xs font-bold text-white uppercase tracking-wider">Per-Prefix Aggregated Breakdown (Click any row for that prefix's conversations)</h4>
+                <div class="overflow-x-auto">
+                  <table class="w-full text-left text-xs">
+                    <thead>
+                      <tr class="text-slate-400 border-b border-slate-800">
+                        <th class="pb-2">Prefix</th>
+                        <th class="pb-2 text-right">Max (Peak) BW</th>
+                        <th class="pb-2">Peak Time (Local)</th>
+                        <th class="pb-2 text-right">Avg BW</th>
+                        <th class="pb-2 text-right">95th Pct</th>
+                        <th class="pb-2 text-right">Volume</th>
+                        <th class="pb-2 text-right">Share %</th>
+                        <th class="pb-2 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody id="table-pbw-prefixes" class="divide-y divide-slate-800/60 font-mono"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- On-Demand Detailed Conversations Drill-Down Panel (hidden until clicked!) -->
+            <div id="pbw-conversations-panel" class="hidden glass-card p-5 rounded-xl border border-cyan-500/40 space-y-4">
+              <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+                <div>
+                  <h4 class="text-sm font-bold text-white flex items-center space-x-2">
+                    <i class="fa-solid fa-comments-dollar text-cyan-400"></i>
+                    <span id="pbw-conv-title">Detailed Conversations</span>
+                  </h4>
+                  <p id="pbw-conv-subtitle" class="text-[11px] text-slate-400 font-mono mt-0.5">--</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                  <button type="button" id="btn-pbw-win-full" onclick="reloadPbwConvWindow('full')" class="px-2.5 py-1 rounded bg-cyan-600/30 text-cyan-300 border border-cyan-500/50 font-semibold">Full Selected Date</button>
+                  <button type="button" id="btn-pbw-win-peak" onclick="reloadPbwConvWindow('peak')" class="px-2.5 py-1 rounded bg-slate-800 text-slate-300 border border-slate-700 font-semibold">Peak Window ±15m</button>
+                  <button type="button" onclick="exportPbwConversationsCsv()" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 font-semibold"><i class="fa-solid fa-download mr-1"></i>CSV</button>
+                  <button type="button" onclick="openPbwInSankey()" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 font-semibold"><i class="fa-solid fa-water mr-1"></i>Open in Sankey</button>
+                  <button type="button" onclick="closePbwConversations()" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-rose-900/60 text-slate-300 hover:text-rose-200 border border-slate-700">&times; Close</button>
+                </div>
+              </div>
+
+              <div id="pbw-conv-note" class="hidden p-2.5 rounded-lg bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs"></div>
+
+              <div class="flex flex-wrap gap-1.5 border-b border-slate-800 pb-2 text-xs">
+                <button onclick="switchPbwConvTab('ips')" id="pbw-ctab-ips" class="px-3 py-1 rounded bg-cyan-600/20 text-cyan-300 border border-cyan-500/40 font-bold">IP-to-IP Conversations</button>
+                <button onclick="switchPbwConvTab('asns')" id="pbw-ctab-asns" class="px-3 py-1 rounded bg-slate-800 text-slate-400 border border-slate-700 font-semibold">ASN-to-ASN Matrix</button>
+                <button onclick="switchPbwConvTab('ifaces')" id="pbw-ctab-ifaces" class="px-3 py-1 rounded bg-slate-800 text-slate-400 border border-slate-700 font-semibold">Router &amp; Interfaces</button>
+                <button onclick="switchPbwConvTab('apps')" id="pbw-ctab-apps" class="px-3 py-1 rounded bg-slate-800 text-slate-400 border border-slate-700 font-semibold">Applications &amp; Ports</button>
+              </div>
+
+              <div id="pbw-cpanel-ips" class="overflow-x-auto max-h-96 overflow-y-auto">
+                <table class="w-full text-left text-xs">
+                  <thead class="sticky top-0 bg-slate-900">
+                    <tr class="text-slate-400 border-b border-slate-800">
+                      <th class="pb-2">Source IP</th>
+                      <th class="pb-2">Src ASN</th>
+                      <th class="pb-2">Dest IP</th>
+                      <th class="pb-2">Dst ASN</th>
+                      <th class="pb-2">Router</th>
+                      <th class="pb-2">Interface (ifAlias)</th>
+                      <th class="pb-2">App / Port</th>
+                      <th class="pb-2 text-right">Rate (Mbps)</th>
+                      <th class="pb-2 text-right">Volume</th>
+                      <th class="pb-2 text-right">Flows</th>
+                    </tr>
+                  </thead>
+                  <tbody id="table-pbw-conv-ips" class="divide-y divide-slate-800/60 font-mono"></tbody>
+                </table>
+              </div>
+              <div id="pbw-cpanel-asns" class="hidden overflow-x-auto max-h-80 overflow-y-auto">
+                <table class="w-full text-left text-xs">
+                  <thead class="sticky top-0 bg-slate-900">
+                    <tr class="text-slate-400 border-b border-slate-800">
+                      <th class="pb-2">Source ASN</th>
+                      <th class="pb-2">Destination ASN</th>
+                      <th class="pb-2 text-right">Rate (Mbps)</th>
+                      <th class="pb-2 text-right">Volume</th>
+                      <th class="pb-2 text-right">Share %</th>
+                    </tr>
+                  </thead>
+                  <tbody id="table-pbw-conv-asns" class="divide-y divide-slate-800/60 font-mono"></tbody>
+                </table>
+              </div>
+              <div id="pbw-cpanel-ifaces" class="hidden overflow-x-auto max-h-80 overflow-y-auto">
+                <table class="w-full text-left text-xs">
+                  <thead class="sticky top-0 bg-slate-900">
+                    <tr class="text-slate-400 border-b border-slate-800">
+                      <th class="pb-2">Router</th>
+                      <th class="pb-2">Interface (ifAlias)</th>
+                      <th class="pb-2 text-right">Rate (Mbps)</th>
+                      <th class="pb-2 text-right">Volume</th>
+                      <th class="pb-2 text-right">Share %</th>
+                    </tr>
+                  </thead>
+                  <tbody id="table-pbw-conv-ifaces" class="divide-y divide-slate-800/60 font-mono"></tbody>
+                </table>
+              </div>
+              <div id="pbw-cpanel-apps" class="hidden overflow-x-auto max-h-80 overflow-y-auto">
+                <table class="w-full text-left text-xs">
+                  <thead class="sticky top-0 bg-slate-900">
+                    <tr class="text-slate-400 border-b border-slate-800">
+                      <th class="pb-2">Application</th>
+                      <th class="pb-2">Port</th>
+                      <th class="pb-2 text-right">Rate (Mbps)</th>
+                      <th class="pb-2 text-right">Volume</th>
+                      <th class="pb-2 text-right">Share %</th>
+                    </tr>
+                  </thead>
+                  <tbody id="table-pbw-conv-apps" class="divide-y divide-slate-800/60 font-mono"></tbody>
+                </table>
+              </div>
+            </div>
+          </div><!-- End #container-studio-prefix-bw -->
         </div>
       </section>
 
@@ -3530,7 +3774,7 @@ interface 100GE1/0/1
   </div>
 
   <!-- Scripts -->
-  <script src="/static/js/charts.js?v=2.14.0"></script>
-  <script src="/static/js/app.js?v=2.14.0"></script>
+  <script src="/static/js/charts.js?v=2.15.0"></script>
+  <script src="/static/js/app.js?v=2.15.0"></script>
 </body>
 </html>

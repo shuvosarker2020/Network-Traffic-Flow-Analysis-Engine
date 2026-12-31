@@ -2203,3 +2203,583 @@ class TrafficPatternEngine:
             "top_sources": top_sources,
             "top_interfaces": top_interfaces,
         }
+
+    # ================= PREFIX PEAK BW UTILIZATION & DRILL-DOWN CONVERSATIONS =================
+
+    @staticmethod
+    def _prefix_to_agg_clause(prefix_str: str) -> Optional[str]:
+        """Converts an IPv4 (/0../24) or IPv6 (/0../48) CIDR to a flows_1m_agg dst_prefix24 SQL clause."""
+        try:
+            net = ipaddress.ip_network(str(prefix_str).strip(), strict=False)
+            start_i = int(net.network_address)
+            end_i = int(net.broadcast_address)
+            if net.version == 4 and net.prefixlen <= 24:
+                return (
+                    f"(strpos(dst_prefix24, ':') = 0 AND strpos(dst_prefix24, '.') > 0 "
+                    f"AND {ip_to_int_sql('split_part(dst_prefix24, \'/\', 1)')} BETWEEN {start_i} AND {end_i})"
+                )
+            if net.version == 6 and net.prefixlen <= 48:
+                return (
+                    f"(strpos(dst_prefix24, ':') > 0 "
+                    f"AND ipv6_hex32(split_part(dst_prefix24, '/', 1)) BETWEEN '{start_i:032x}' AND '{end_i:032x}')"
+                )
+            return None
+        except Exception:
+            return None
+
+    @staticmethod
+    def _parse_iso_to_utc_naive(val: str) -> Optional[datetime]:
+        s = str(val or "").strip()
+        if not s:
+            return None
+        try:
+            if s.endswith("Z"):
+                dt = datetime.fromisoformat(s[:-1] + "+00:00")
+            else:
+                dt = datetime.fromisoformat(s.replace(" ", "T"))
+            if dt.tzinfo is not None:
+                return dt.astimezone(timezone.utc).replace(tzinfo=None)
+            return dt
+        except Exception:
+            return None
+
+    def _resolve_date_bounds(
+        self,
+        date_str: Optional[str] = None,
+        start_time: Optional[str] = None,
+        end_time: Optional[str] = None,
+        tz_offset_minutes: int = 0,
+    ) -> Tuple[str, int, str, str]:
+        """Resolves selected date (shifted from local timezone to naive UTC) or explicit UTC ISO range."""
+        start_dt = self._parse_iso_to_utc_naive(start_time) if start_time else None
+        end_dt = self._parse_iso_to_utc_naive(end_time) if end_time else None
+
+        if start_dt and end_dt:
+            if end_dt < start_dt:
+                start_dt, end_dt = end_dt, start_dt
+        elif date_str:
+            d_clean = str(date_str).strip()[:10]
+            local_start = datetime.fromisoformat(f"{d_clean}T00:00:00")
+            local_end = datetime.fromisoformat(f"{d_clean}T23:59:59")
+            shift = timedelta(minutes=int(tz_offset_minutes or 0))
+            start_dt = local_start - shift
+            end_dt = local_end - shift
+        else:
+            now_utc = utc_now_naive()
+            start_dt = datetime(now_utc.year, now_utc.month, now_utc.day, 0, 0, 0)
+            end_dt = datetime(now_utc.year, now_utc.month, now_utc.day, 23, 59, 59)
+
+        duration_sec = max(60, int((end_dt - start_dt).total_seconds()))
+        start_sql = start_dt.strftime("%Y-%m-%d %H:%M:%S")
+        end_sql = end_dt.strftime("%Y-%m-%d %H:%M:%S")
+        time_clause = f"timestamp >= CAST('{start_sql}' AS TIMESTAMP) AND timestamp <= CAST('{end_sql}' AS TIMESTAMP)"
+        return time_clause, duration_sec, start_dt.strftime("%Y-%m-%dT%H:%M:%SZ"), end_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    @staticmethod
+    def _normalize_prefix_list(prefixes: Any) -> List[str]:
+        from analytics.filter_builder import split_multi_values
+        tokens = split_multi_values(prefixes)
+        out: List[str] = []
+        seen = set()
+        for tok in tokens:
+            s = str(tok).strip()
+            if not s:
+                continue
+            try:
+                if "/" in s:
+                    net = ipaddress.ip_network(s, strict=False)
+                else:
+                    ip_obj = ipaddress.ip_address(s)
+                    net = ipaddress.ip_network(f"{ip_obj}/{128 if ip_obj.version == 6 else 32}", strict=False)
+                canon = str(net)
+                if canon not in seen:
+                    seen.add(canon)
+                    out.append(canon)
+            except ValueError as exc:
+                raise ValueError(f"Invalid IP or CIDR prefix '{s}': {exc}") from exc
+        if not out:
+            raise ValueError("Please enter at least one valid IPv4 or IPv6 prefix.")
+        return out[:50]
+
+    def _build_prefix_where_parts(
+        self,
+        prefixes: List[str],
+        direction: str,
+        use_agg: bool,
+        time_clause: str,
+        device_ids: Any = None,
+        interfaces: Any = None,
+        user_scope: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[List[str], List[str]]:
+        """Returns (per_prefix_sql_list, common_outer_and_clauses)."""
+        from enrichment.snmp_cache import snmp_cache
+
+        per_pfx: List[str] = []
+        for p in prefixes:
+            if use_agg:
+                cl = self._prefix_to_agg_clause(p)
+                if cl:
+                    per_pfx.append(cl)
+            else:
+                if direction == "src":
+                    cl = cidr_to_sql_clause("src_ip", p)
+                elif direction == "both":
+                    s_cl = cidr_to_sql_clause("src_ip", p)
+                    d_cl = cidr_to_sql_clause("dst_ip", p)
+                    cl = f"({s_cl} OR {d_cl})" if (s_cl and d_cl) else (s_cl or d_cl)
+                else:
+                    cl = cidr_to_sql_clause("dst_ip", p)
+                if cl:
+                    per_pfx.append(cl)
+
+        common = [time_clause]
+        if device_ids:
+            common.extend(compile_multi_field_clauses("device_id", device_ids, use_agg=use_agg, snmp_cache=snmp_cache))
+        if interfaces:
+            common.extend(compile_multi_field_clauses("interface", interfaces, use_agg=use_agg, snmp_cache=snmp_cache))
+        scope_sql = build_user_scope_sql(user_scope, use_agg=use_agg)
+        if scope_sql:
+            common.append(scope_sql)
+        return per_pfx, common
+
+    @staticmethod
+    def _choose_bucket_seconds(duration_sec: int, requested: int = 0) -> int:
+        if requested and requested >= 60:
+            return min(86400, int(requested))
+        if duration_sec <= 86400:
+            return 60
+        if duration_sec <= 604800:
+            return 300
+        if duration_sec <= 2592000:
+            return 1800
+        return 3600
+
+    def get_prefix_peak_utilization(
+        self,
+        prefixes: Any,
+        date: Optional[str] = None,
+        start_time: Optional[str] = None,
+        end_time: Optional[str] = None,
+        tz_offset_minutes: int = 0,
+        direction: str = "dst",
+        bucket_seconds: int = 0,
+        device_ids: Any = None,
+        interfaces: Any = None,
+        user_scope: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Computes coincident combined Max (Peak) BW, Avg, P95, Volume & per-prefix breakdown
+        for 1 or multiple IPv4/IPv6 prefixes over a selected date or custom range.
+        Zero double-counting on overlapping prefixes.
+        """
+        norm_prefixes = self._normalize_prefix_list(prefixes)
+        eff_dir = str(direction or "dst").strip().lower()
+        if eff_dir not in ("dst", "src", "both"):
+            eff_dir = "dst"
+
+        time_clause, duration_sec, start_iso, end_iso = self._resolve_date_bounds(
+            date_str=date, start_time=start_time, end_time=end_time, tz_offset_minutes=tz_offset_minutes
+        )
+        bucket_sec = self._choose_bucket_seconds(duration_sec, int(bucket_seconds or 0))
+
+        # Smart table selection: prefer 1m rollup when compatible & populated (fast across 90 days)
+        use_agg = False
+        agg_compatible = (
+            eff_dir == "dst"
+            and not scope_requires_raw_flows(user_scope)
+            and all(self._prefix_to_agg_clause(p) is not None for p in norm_prefixes)
+        )
+        if agg_compatible:
+            agg_pfxs, agg_common = self._build_prefix_where_parts(
+                norm_prefixes, eff_dir, True, time_clause, device_ids, interfaces, user_scope
+            )
+            if agg_pfxs:
+                cand_where = " AND ".join(agg_common + ["(" + " OR ".join(agg_pfxs) + ")"])
+                if self._has_agg_data(cand_where):
+                    use_agg = True
+
+        src_table = "flows_1m_agg" if use_agg else "raw_flows"
+        cnt_expr = "COALESCE(SUM(flow_count), 0)" if use_agg else "COUNT(*)"
+        per_pfx_sql, common_clauses = self._build_prefix_where_parts(
+            norm_prefixes, eff_dir, use_agg, time_clause, device_ids, interfaces, user_scope
+        )
+        combined_where = " AND ".join(common_clauses + ["(" + " OR ".join(per_pfx_sql) + ")"])
+
+        # 1. Combined coincident bucketed time-series (zero double-counting)
+        sql_combined = f"""
+        SELECT
+            time_bucket(INTERVAL '{bucket_sec} SECOND', timestamp) AS time_point,
+            SUM(bytes) AS bytes,
+            SUM(packets) AS packets,
+            {cnt_expr} AS flows,
+            ROUND(SUM(bytes) * 8.0 / ({bucket_sec} * 1000000.0), 2) AS mbps,
+            ROUND(SUM(packets) * 1.0 / {bucket_sec}, 0) AS pps
+        FROM {src_table}
+        WHERE {combined_where}
+        GROUP BY time_point
+        ORDER BY time_point ASC;
+        """
+        ts_rows = self.storage.query(sql_combined)
+
+        timeseries = []
+        mbps_vals = []
+        pps_vals = []
+        total_bytes = 0
+        total_packets = 0
+        total_flows = 0
+        peak_mbps = 0.0
+        peak_time = None
+        peak_pps = 0
+
+        for r in ts_rows:
+            tp = r["time_point"].strftime("%Y-%m-%dT%H:%M:%SZ") if hasattr(r["time_point"], "strftime") else str(r["time_point"])
+            b = int(r.get("bytes") or 0)
+            pk = int(r.get("packets") or 0)
+            fl = int(r.get("flows") or 0)
+            mv = float(r.get("mbps") or 0.0)
+            pv = int(r.get("pps") or 0)
+            total_bytes += b
+            total_packets += pk
+            total_flows += fl
+            mbps_vals.append(mv)
+            pps_vals.append(pv)
+            if mv >= peak_mbps:
+                peak_mbps = mv
+                peak_time = tp
+            if pv > peak_pps:
+                peak_pps = pv
+            timeseries.append({
+                "time_point": tp,
+                "mbps": mv,
+                "pps": pv,
+                "bytes": b,
+                "flows": fl,
+            })
+
+        active_buckets = len(ts_rows)
+        avg_mbps = round(sum(mbps_vals) / active_buckets, 2) if active_buckets else 0.0
+        sorted_mbps = sorted(mbps_vals)
+        p95_mbps = round(sorted_mbps[int(0.95 * (len(sorted_mbps) - 1))], 2) if sorted_mbps else 0.0
+
+        # 2. Per-prefix individual breakdown
+        per_prefix = []
+        for p_str, p_sql in zip(norm_prefixes, per_pfx_sql):
+            p_where = " AND ".join(common_clauses + [p_sql])
+            sql_p = f"""
+            SELECT
+                time_bucket(INTERVAL '{bucket_sec} SECOND', timestamp) AS time_point,
+                SUM(bytes) AS bytes,
+                {cnt_expr} AS flows,
+                ROUND(SUM(bytes) * 8.0 / ({bucket_sec} * 1000000.0), 2) AS mbps
+            FROM {src_table}
+            WHERE {p_where}
+            GROUP BY time_point
+            ORDER BY mbps DESC;
+            """
+            p_rows = self.storage.query(sql_p)
+            p_bytes = sum(int(x.get("bytes") or 0) for x in p_rows)
+            p_flows = sum(int(x.get("flows") or 0) for x in p_rows)
+            p_vals = [float(x.get("mbps") or 0.0) for x in p_rows]
+            p_max = p_vals[0] if p_vals else 0.0
+            p_peak_tp = None
+            if p_rows and p_rows[0].get("time_point") is not None:
+                tp0 = p_rows[0]["time_point"]
+                p_peak_tp = tp0.strftime("%Y-%m-%dT%H:%M:%SZ") if hasattr(tp0, "strftime") else str(tp0)
+            p_avg = round(sum(p_vals) / len(p_vals), 2) if p_vals else 0.0
+            p_sorted = sorted(p_vals)
+            p_p95 = round(p_sorted[int(0.95 * (len(p_sorted) - 1))], 2) if p_sorted else 0.0
+            per_prefix.append({
+                "prefix": p_str,
+                "max_mbps": round(p_max, 2),
+                "peak_time": p_peak_tp,
+                "avg_mbps": p_avg,
+                "p95_mbps": p_p95,
+                "total_bytes": p_bytes,
+                "total_gb": round(p_bytes / (1024.0 ** 3), 3),
+                "total_flows": p_flows,
+                "share_pct": round((p_bytes / max(1, total_bytes)) * 100.0, 2) if total_bytes > 0 else 0.0,
+            })
+
+        per_prefix.sort(key=lambda x: x["max_mbps"], reverse=True)
+
+        return {
+            "prefixes": norm_prefixes,
+            "direction": eff_dir,
+            "start_time": start_iso,
+            "end_time": end_iso,
+            "bucket_seconds": bucket_sec,
+            "data_source": src_table,
+            "aggregated": {
+                "max_mbps": round(peak_mbps, 2),
+                "peak_time": peak_time,
+                "avg_mbps": avg_mbps,
+                "p95_mbps": p95_mbps,
+                "peak_pps": peak_pps,
+                "total_bytes": total_bytes,
+                "total_gb": round(total_bytes / (1024.0 ** 3), 3),
+                "total_packets": total_packets,
+                "total_flows": total_flows,
+                "active_buckets": active_buckets,
+                "prefix_count": len(norm_prefixes),
+            },
+            "timeseries": timeseries,
+            "per_prefix": per_prefix,
+        }
+
+    def get_prefix_conversations(
+        self,
+        prefixes: Any,
+        date: Optional[str] = None,
+        start_time: Optional[str] = None,
+        end_time: Optional[str] = None,
+        tz_offset_minutes: int = 0,
+        direction: str = "dst",
+        device_ids: Any = None,
+        interfaces: Any = None,
+        limit: int = 100,
+        user_scope: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Loads detailed conversations for 1 or multiple prefixes over the selected date/window.
+        Queries raw_flows for IP-to-IP conversations, gracefully falling back to flows_1m_agg
+        rollups when raw flows have aged out for older historical dates.
+        """
+        from enrichment.snmp_cache import snmp_cache, clean_stored_if_name
+
+        norm_prefixes = self._normalize_prefix_list(prefixes)
+        eff_dir = str(direction or "dst").strip().lower()
+        if eff_dir not in ("dst", "src", "both"):
+            eff_dir = "dst"
+        eff_limit = max(1, min(300, int(limit or 100)))
+
+        time_clause, duration_sec, start_iso, end_iso = self._resolve_date_bounds(
+            date_str=date, start_time=start_time, end_time=end_time, tz_offset_minutes=tz_offset_minutes
+        )
+
+        # 1. Try raw_flows first
+        raw_pfxs, raw_common = self._build_prefix_where_parts(
+            norm_prefixes, eff_dir, False, time_clause, device_ids, interfaces, user_scope
+        )
+        raw_where = " AND ".join(raw_common + ["(" + " OR ".join(raw_pfxs) + ")"])
+
+        use_agg = False
+        note = ""
+        sql_raw_check = f"SELECT COALESCE(SUM(bytes), 0) AS tb, COALESCE(EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp))), 0) AS span FROM raw_flows WHERE {raw_where};"
+        raw_chk = self.storage.query(sql_raw_check)
+        raw_total_bytes = int((raw_chk[0].get("tb") if raw_chk else 0) or 0)
+        span_sec = max(60.0, float((raw_chk[0].get("span") if raw_chk else 0) or duration_sec))
+
+        if raw_total_bytes == 0 and eff_dir == "dst" and not scope_requires_raw_flows(user_scope):
+            if all(self._prefix_to_agg_clause(p) is not None for p in norm_prefixes):
+                agg_pfxs, agg_common = self._build_prefix_where_parts(
+                    norm_prefixes, eff_dir, True, time_clause, device_ids, interfaces, user_scope
+                )
+                agg_where = " AND ".join(agg_common + ["(" + " OR ".join(agg_pfxs) + ")"])
+                if self._has_agg_data(agg_where):
+                    use_agg = True
+                    active_where = agg_where
+                    src_table = "flows_1m_agg"
+                    chk_agg = self.storage.query(f"SELECT COALESCE(SUM(bytes), 0) AS tb, COALESCE(EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp))), 0) AS span FROM flows_1m_agg WHERE {agg_where};")
+                    total_bytes = int((chk_agg[0].get("tb") if chk_agg else 0) or 0)
+                    span_sec = max(60.0, float((chk_agg[0].get("span") if chk_agg else 0) or duration_sec))
+                    note = "Raw IP-level flows rotated out for this historical date; showing 1-minute rollup conversations."
+
+        if not use_agg:
+            active_where = raw_where
+            src_table = "raw_flows"
+            total_bytes = raw_total_bytes
+
+        cnt_expr = "COALESCE(SUM(flow_count), 0)" if use_agg else "COUNT(*)"
+
+        def _enrich_if(dev_id: str, if_idx: int, raw_name: str, fallback_dev: str):
+            dev = snmp_cache.devices.get(dev_id, {})
+            dev_ip = dev.get("ip", "0.0.0.0")
+            meta = snmp_cache.get_interface(dev_ip, if_idx)
+            dev_name = dev.get("hostname") or fallback_dev or dev_id
+            if meta.get("type") == "SNMP-Polled":
+                if_name = meta.get("name") or f"ifIndex-{if_idx}"
+                raw_alias = str(meta.get("alias") or "").strip()
+                if_alias = "" if raw_alias.startswith("Interface ") else raw_alias
+            else:
+                if_name = clean_stored_if_name(raw_name, if_idx)
+                if_alias = ""
+            return dev_name, if_name, if_alias
+
+        conversations = []
+        if not use_agg:
+            sql_convs = f"""
+            SELECT
+                src_ip, MAX(src_as) AS src_as, MAX(COALESCE(NULLIF(src_as_name, ''), 'AS' || src_as::VARCHAR)) AS src_as_name,
+                dst_ip, MAX(dst_as) AS dst_as, MAX(COALESCE(NULLIF(dst_as_name, ''), 'AS' || dst_as::VARCHAR)) AS dst_as_name,
+                device_id, MAX(device_name) AS device_name,
+                COALESCE(NULLIF(in_ifindex, 0), out_ifindex, 0) AS if_index,
+                MAX(COALESCE(NULLIF(in_if_name, ''), out_if_name)) AS if_name,
+                MAX(protocol) AS protocol,
+                MAX(dst_port) AS dst_port,
+                MAX(application) AS application,
+                SUM(bytes) AS bytes,
+                SUM(packets) AS packets,
+                COUNT(*) AS flows
+            FROM raw_flows
+            WHERE {active_where}
+            GROUP BY src_ip, dst_ip, device_id, COALESCE(NULLIF(in_ifindex, 0), out_ifindex, 0)
+            ORDER BY bytes DESC
+            LIMIT {eff_limit};
+            """
+            for r in self.storage.query(sql_convs):
+                b = int(r.get("bytes") or 0)
+                dev_name, if_name, if_alias = _enrich_if(
+                    str(r.get("device_id") or ""), int(r.get("if_index") or 0),
+                    str(r.get("if_name") or ""), str(r.get("device_name") or ""),
+                )
+                conversations.append({
+                    "src_ip": r.get("src_ip") or "",
+                    "src_as": int(r.get("src_as") or 0),
+                    "src_as_name": r.get("src_as_name") or "",
+                    "dst_ip": r.get("dst_ip") or "",
+                    "dst_as": int(r.get("dst_as") or 0),
+                    "dst_as_name": r.get("dst_as_name") or "",
+                    "device_name": dev_name,
+                    "if_name": if_name,
+                    "if_alias": if_alias,
+                    "protocol": int(r.get("protocol") or 0),
+                    "dst_port": int(r.get("dst_port") or 0),
+                    "application": r.get("application") or "Other",
+                    "bytes": b,
+                    "mbps": round((b * 8.0) / (span_sec * 1_000_000.0), 2),
+                    "packets": int(r.get("packets") or 0),
+                    "flows": int(r.get("flows") or 0),
+                })
+        else:
+            sql_convs = f"""
+            SELECT
+                src_as, MAX(COALESCE(NULLIF(src_as_name, ''), 'AS' || src_as::VARCHAR)) AS src_as_name,
+                dst_prefix24 AS dst_ip,
+                MAX(dst_as) AS dst_as, MAX(COALESCE(NULLIF(dst_as_name, ''), 'AS' || dst_as::VARCHAR)) AS dst_as_name,
+                device_id, MAX(device_name) AS device_name,
+                COALESCE(NULLIF(in_ifindex, 0), out_ifindex, 0) AS if_index,
+                MAX(COALESCE(NULLIF(in_if_name, ''), out_if_name)) AS if_name,
+                MAX(application) AS application,
+                SUM(bytes) AS bytes,
+                SUM(packets) AS packets,
+                COALESCE(SUM(flow_count), 0) AS flows
+            FROM flows_1m_agg
+            WHERE {active_where}
+            GROUP BY src_as, dst_prefix24, device_id, COALESCE(NULLIF(in_ifindex, 0), out_ifindex, 0)
+            ORDER BY bytes DESC
+            LIMIT {eff_limit};
+            """
+            for r in self.storage.query(sql_convs):
+                b = int(r.get("bytes") or 0)
+                dev_name, if_name, if_alias = _enrich_if(
+                    str(r.get("device_id") or ""), int(r.get("if_index") or 0),
+                    str(r.get("if_name") or ""), str(r.get("device_name") or ""),
+                )
+                conversations.append({
+                    "src_ip": f"{r.get('src_as_name') or 'AS' + str(r.get('src_as') or 0)} (rollup)",
+                    "src_as": int(r.get("src_as") or 0),
+                    "src_as_name": r.get("src_as_name") or "",
+                    "dst_ip": r.get("dst_ip") or "",
+                    "dst_as": int(r.get("dst_as") or 0),
+                    "dst_as_name": r.get("dst_as_name") or "",
+                    "device_name": dev_name,
+                    "if_name": if_name,
+                    "if_alias": if_alias,
+                    "protocol": 0,
+                    "dst_port": 0,
+                    "application": r.get("application") or "Other",
+                    "bytes": b,
+                    "mbps": round((b * 8.0) / (span_sec * 1_000_000.0), 2),
+                    "packets": int(r.get("packets") or 0),
+                    "flows": int(r.get("flows") or 0),
+                })
+
+        # Top ASNs, Interfaces, Applications
+        sql_asns = f"""
+        SELECT
+            src_as, MAX(COALESCE(NULLIF(src_as_name, ''), 'AS' || src_as::VARCHAR)) AS src_as_name,
+            dst_as, MAX(COALESCE(NULLIF(dst_as_name, ''), 'AS' || dst_as::VARCHAR)) AS dst_as_name,
+            SUM(bytes) AS bytes, {cnt_expr} AS flows
+        FROM {src_table}
+        WHERE {active_where}
+        GROUP BY src_as, dst_as
+        ORDER BY bytes DESC
+        LIMIT 25;
+        """
+        top_asns = []
+        for r in self.storage.query(sql_asns):
+            b = int(r.get("bytes") or 0)
+            top_asns.append({
+                "src_as": int(r.get("src_as") or 0),
+                "src_as_name": r.get("src_as_name") or "",
+                "dst_as": int(r.get("dst_as") or 0),
+                "dst_as_name": r.get("dst_as_name") or "",
+                "bytes": b,
+                "mbps": round((b * 8.0) / (span_sec * 1_000_000.0), 2),
+                "share_pct": round((b / max(1, total_bytes)) * 100.0, 2) if total_bytes > 0 else 0.0,
+            })
+
+        sql_ifs = f"""
+        SELECT
+            device_id, MAX(device_name) AS device_name,
+            COALESCE(NULLIF(in_ifindex, 0), out_ifindex, 0) AS if_index,
+            MAX(COALESCE(NULLIF(in_if_name, ''), out_if_name)) AS if_name,
+            SUM(bytes) AS bytes
+        FROM {src_table}
+        WHERE {active_where}
+        GROUP BY device_id, COALESCE(NULLIF(in_ifindex, 0), out_ifindex, 0)
+        ORDER BY bytes DESC
+        LIMIT 25;
+        """
+        top_interfaces = []
+        for r in self.storage.query(sql_ifs):
+            b = int(r.get("bytes") or 0)
+            dev_name, if_name, if_alias = _enrich_if(
+                str(r.get("device_id") or ""), int(r.get("if_index") or 0),
+                str(r.get("if_name") or ""), str(r.get("device_name") or ""),
+            )
+            top_interfaces.append({
+                "device_name": dev_name,
+                "if_name": if_name,
+                "if_alias": if_alias,
+                "bytes": b,
+                "mbps": round((b * 8.0) / (span_sec * 1_000_000.0), 2),
+                "share_pct": round((b / max(1, total_bytes)) * 100.0, 2) if total_bytes > 0 else 0.0,
+            })
+
+        port_col = "0" if use_agg else "dst_port"
+        sql_apps = f"""
+        SELECT
+            COALESCE(NULLIF(application, ''), 'Other') AS application,
+            {port_col} AS dst_port,
+            SUM(bytes) AS bytes
+        FROM {src_table}
+        WHERE {active_where}
+        GROUP BY application, dst_port
+        ORDER BY bytes DESC
+        LIMIT 25;
+        """
+        top_applications = []
+        for r in self.storage.query(sql_apps):
+            b = int(r.get("bytes") or 0)
+            top_applications.append({
+                "application": r.get("application") or "Other",
+                "dst_port": int(r.get("dst_port") or 0),
+                "bytes": b,
+                "mbps": round((b * 8.0) / (span_sec * 1_000_000.0), 2),
+                "share_pct": round((b / max(1, total_bytes)) * 100.0, 2) if total_bytes > 0 else 0.0,
+            })
+
+        return {
+            "prefixes": norm_prefixes,
+            "direction": eff_dir,
+            "start_time": start_iso,
+            "end_time": end_iso,
+            "data_source": src_table,
+            "note": note,
+            "total_bytes": total_bytes,
+            "conversations": conversations,
+            "top_asns": top_asns,
+            "top_interfaces": top_interfaces,
+            "top_applications": top_applications,
+        }

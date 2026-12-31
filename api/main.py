@@ -1503,6 +1503,92 @@ async def get_pattern_multiview(request: Request):
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(None, lambda: _ttl_get(cache_key, 15.0, lambda: pattern_engine.get_multiview_flow_data(criteria, minutes=minutes, preset=preset)))
 
+def _clamp_prefix_range_for_user(user, start_time, end_time, date_str, tz_offset_minutes: int = 0):
+    """If user has max_time_window_minutes > 0, clamp requested range to stay within policy."""
+    if not user or auth_manager.is_unrestricted(user):
+        return start_time, end_time, date_str
+    max_min = int((user.get("scope") or {}).get("max_time_window_minutes") or 0)
+    if max_min <= 0:
+        return start_time, end_time, date_str
+    from datetime import timedelta as _td
+    _, dur_sec, s_iso, e_iso = pattern_engine._resolve_date_bounds(
+        date_str=date_str, start_time=start_time, end_time=end_time, tz_offset_minutes=tz_offset_minutes
+    )
+    if dur_sec > max_min * 60:
+        e_dt = pattern_engine._parse_iso_to_utc_naive(e_iso)
+        s_dt = e_dt - _td(minutes=max_min)
+        return s_dt.strftime("%Y-%m-%dT%H:%M:%SZ"), e_dt.strftime("%Y-%m-%dT%H:%M:%SZ"), None
+    return start_time, end_time, date_str
+
+@app.post("/api/v1/pattern/prefix-utilization")
+async def get_prefix_peak_utilization_endpoint(request: Request):
+    """Aggregated coincident Max (Peak) BW utilization for 1 or multiple prefixes on a selected date."""
+    import json as _json
+    user, scope, ckey = _user_scope_ctx(request)
+    req = await request.json()
+    prefixes = req.get("prefixes")
+    tz_off = int(req.get("tz_offset_minutes") or 0)
+    start_time, end_time, date_str = _clamp_prefix_range_for_user(
+        user, req.get("start_time"), req.get("end_time"), req.get("date"), tz_off
+    )
+    direction = str(req.get("direction") or "dst").lower()
+    bucket_seconds = int(req.get("bucket_seconds") or 0)
+    device_ids = req.get("device_ids")
+    interfaces = req.get("interfaces")
+    cache_key = f"{ckey}:pbw_util:{_json.dumps({'p': prefixes, 'd': date_str, 's': start_time, 'e': end_time, 'tz': tz_off, 'dir': direction, 'b': bucket_seconds, 'dev': device_ids, 'if': interfaces}, sort_keys=True)}"
+    try:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            None,
+            lambda: _ttl_get(
+                cache_key,
+                15.0,
+                lambda: pattern_engine.get_prefix_peak_utilization(
+                    prefixes=prefixes,
+                    date=date_str,
+                    start_time=start_time,
+                    end_time=end_time,
+                    tz_offset_minutes=tz_off,
+                    direction=direction,
+                    bucket_seconds=bucket_seconds,
+                    device_ids=device_ids,
+                    interfaces=interfaces,
+                    user_scope=scope,
+                ),
+            ),
+        )
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+@app.post("/api/v1/pattern/prefix-conversations")
+async def get_prefix_conversations_endpoint(request: Request):
+    """On-demand detailed conversations for 1 or multiple prefixes (raw_flows with 1m rollup fallback)."""
+    user, scope, _ = _user_scope_ctx(request)
+    req = await request.json()
+    tz_off = int(req.get("tz_offset_minutes") or 0)
+    start_time, end_time, date_str = _clamp_prefix_range_for_user(
+        user, req.get("start_time"), req.get("end_time"), req.get("date"), tz_off
+    )
+    try:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            None,
+            lambda: pattern_engine.get_prefix_conversations(
+                prefixes=req.get("prefixes"),
+                date=date_str,
+                start_time=start_time,
+                end_time=end_time,
+                tz_offset_minutes=tz_off,
+                direction=str(req.get("direction") or "dst").lower(),
+                device_ids=req.get("device_ids"),
+                interfaces=req.get("interfaces"),
+                limit=int(req.get("limit") or 100),
+                user_scope=scope,
+            ),
+        )
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
 @app.post("/api/v1/pattern/compare")
 async def compare_traffic_patterns_endpoint(request: Request):
     """Compares traffic patterns across two time horizons (Day-to-Day, Week-to-Week, Month-by-Month, or Custom)."""

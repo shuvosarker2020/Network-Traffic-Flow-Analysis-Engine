@@ -1734,6 +1734,7 @@ function jumpToCdnSankey() {
   currentPatternPreset = 'DYNAMIC';
   const badge = document.getElementById('active-view-badge');
   if (badge) badge.innerHTML = '<i class="fa-solid fa-diagram-project text-cyan-400"></i><span>Dynamic Multi-Condition Flow Visualization</span>';
+  switchPatternStudioMode('multiview');
   switchGraphView('sankey');
   
   // Highlight sidebar item
@@ -1746,6 +1747,20 @@ function jumpToCdnSankey() {
   }
 
   executePatternQuery();
+}
+
+function jumpToPrefixPeakBW() {
+  switchTab('pattern');
+  setTimeout(() => {
+    switchPatternStudioMode('prefix-bw');
+    document.querySelectorAll('.nav-btn').forEach(btn => {
+      btn.className = "nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-white hover:bg-slate-800/60";
+    });
+    const navBtn = document.getElementById('nav-prefix-bw');
+    if (navBtn) {
+      navBtn.className = "nav-btn w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm font-medium transition text-white bg-emerald-600/20 border border-emerald-500/30";
+    }
+  }, 80);
 }
 
 function onPatternTimeChange(val) {
@@ -2558,15 +2573,22 @@ function switchPatternStudioMode(mode) {
   currentPatternStudioMode = mode;
   const btnMulti = document.getElementById('btn-mode-multiview');
   const btnCmp = document.getElementById('btn-mode-compare');
+  const btnPbw = document.getElementById('btn-mode-prefix-bw');
   const contMulti = document.getElementById('container-studio-multiview');
   const contCmp = document.getElementById('container-studio-compare');
+  const contPbw = document.getElementById('container-studio-prefix-bw');
+
+  const idleCls = "px-4 py-2 rounded-lg bg-slate-900/80 hover:bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-700/60 text-xs font-bold flex items-center space-x-2 transition";
+  if (btnMulti) btnMulti.className = idleCls;
+  if (btnCmp) btnCmp.className = idleCls;
+  if (btnPbw) btnPbw.className = idleCls;
+  contMulti?.classList.add('hidden');
+  contCmp?.classList.add('hidden');
+  contPbw?.classList.add('hidden');
 
   if (mode === 'compare') {
-    btnCmp.className = "px-4 py-2 rounded-lg bg-amber-500/30 text-amber-300 border border-amber-500/50 text-xs font-bold flex items-center space-x-2 shadow-sm shadow-amber-500/20";
-    btnMulti.className = "px-4 py-2 rounded-lg bg-slate-900/80 hover:bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-700/60 text-xs font-bold flex items-center space-x-2 transition";
-    contMulti?.classList.add('hidden');
+    if (btnCmp) btnCmp.className = "px-4 py-2 rounded-lg bg-amber-500/30 text-amber-300 border border-amber-500/50 text-xs font-bold flex items-center space-x-2 shadow-sm shadow-amber-500/20";
     contCmp?.classList.remove('hidden');
-    
     if (!activeComparisonData) {
       executePatternComparison();
     } else {
@@ -2575,10 +2597,13 @@ function switchPatternStudioMode(mode) {
         chartCompareBars?.resize();
       }, 100);
     }
+  } else if (mode === 'prefix-bw') {
+    if (btnPbw) btnPbw.className = "px-4 py-2 rounded-lg bg-emerald-500/30 text-emerald-300 border border-emerald-500/50 text-xs font-bold flex items-center space-x-2 shadow-sm shadow-emerald-500/20";
+    contPbw?.classList.remove('hidden');
+    initPrefixPeakBWDefaults();
+    setTimeout(() => { chartPrefixPeakBw?.resize(); }, 100);
   } else {
-    btnMulti.className = "px-4 py-2 rounded-lg bg-cyan-600/30 text-cyan-300 border border-cyan-500/50 text-xs font-bold flex items-center space-x-2 shadow-sm shadow-cyan-500/20";
-    btnCmp.className = "px-4 py-2 rounded-lg bg-slate-900/80 hover:bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-700/60 text-xs font-bold flex items-center space-x-2 transition";
-    contCmp?.classList.add('hidden');
+    if (btnMulti) btnMulti.className = "px-4 py-2 rounded-lg bg-cyan-600/30 text-cyan-300 border border-cyan-500/50 text-xs font-bold flex items-center space-x-2 shadow-sm shadow-cyan-500/20";
     contMulti?.classList.remove('hidden');
     renderActiveGraphView();
   }
@@ -5367,4 +5392,451 @@ async function copyFlowSpecConfigText() {
   } catch (e) {
     showToast('Select text and copy manually', 'error');
   }
+}
+
+// ================= PREFIX PEAK BW UTILIZATION ANALYZER =================
+
+let chartPrefixPeakBw = null;
+let pbwLastResult = null;
+let pbwLastConvData = null;
+let pbwActiveConvTarget = 'ALL';
+let pbwActiveConvPeakTime = null;
+let pbwUseCustomRange = false;
+
+function _pbwLocalDateStr(dateObj) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function initPrefixPeakBWDefaults() {
+  const dateEl = document.getElementById('pbw-date');
+  if (dateEl && !dateEl.value) {
+    dateEl.value = _pbwLocalDateStr(new Date());
+  }
+  const pfxEl = document.getElementById('pbw-prefixes');
+  if (pfxEl && !pfxEl.value.trim()) {
+    const existing = document.getElementById('pat-dst-prefix')?.value.trim() || '';
+    if (existing) pfxEl.value = existing;
+  }
+}
+
+function setPbwDatePreset(which) {
+  pbwUseCustomRange = false;
+  document.getElementById('pbw-custom-range')?.classList.add('hidden');
+  const d = new Date();
+  if (which === 'yesterday') d.setDate(d.getDate() - 1);
+  const el = document.getElementById('pbw-date');
+  if (el) el.value = _pbwLocalDateStr(d);
+}
+
+function togglePbwCustomRange() {
+  const box = document.getElementById('pbw-custom-range');
+  if (!box) return;
+  box.classList.toggle('hidden');
+  pbwUseCustomRange = !box.classList.contains('hidden');
+}
+
+function _pbwBuildTimeParams() {
+  const tzOffsetMin = -new Date().getTimezoneOffset(); // e.g. GMT+6 -> +360
+  if (pbwUseCustomRange) {
+    const sRaw = document.getElementById('pbw-start')?.value;
+    const eRaw = document.getElementById('pbw-end')?.value;
+    if (sRaw && eRaw) {
+      return {
+        start_time: new Date(sRaw).toISOString(),
+        end_time: new Date(eRaw).toISOString(),
+        date: null,
+        tz_offset_minutes: tzOffsetMin
+      };
+    }
+  }
+  const dateVal = document.getElementById('pbw-date')?.value || _pbwLocalDateStr(new Date());
+  return {
+    date: dateVal,
+    start_time: null,
+    end_time: null,
+    tz_offset_minutes: tzOffsetMin
+  };
+}
+
+function _pbwFormatLocalTs(isoStr) {
+  if (!isoStr) return '--';
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return isoStr;
+  return d.toLocaleString([], { year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+function _pbwFormatLocalTimeOnly(isoStr) {
+  if (!isoStr) return '--';
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return isoStr;
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function _pbwActiveDevIfFilters() {
+  const devSingle = document.getElementById('pat-device')?.value || '';
+  const device_ids = (typeof patSelectedDeviceIds !== 'undefined' && patSelectedDeviceIds.size > 0)
+    ? Array.from(patSelectedDeviceIds)
+    : (devSingle ? [devSingle] : null);
+  const inIfText = document.getElementById('pat-in-if')?.value.trim() || '';
+  const interfaces = (typeof patSelectedInterfaces !== 'undefined' && patSelectedInterfaces.size > 0)
+    ? Array.from(patSelectedInterfaces)
+    : (inIfText ? _splitCsv(inIfText) : null);
+  return { device_ids, interfaces };
+}
+
+async function runPrefixPeakAnalysis() {
+  const prefixes = document.getElementById('pbw-prefixes')?.value.trim() || '';
+  if (!prefixes) {
+    showToast('Please enter at least one IPv4 or IPv6 prefix (e.g. 27.147.200.0/24)', 'error');
+    return;
+  }
+  const badge = document.getElementById('pbw-status-badge');
+  if (badge) badge.innerText = 'Calculating peak BW...';
+
+  const tParams = _pbwBuildTimeParams();
+  const { device_ids, interfaces } = _pbwActiveDevIfFilters();
+  const payload = {
+    prefixes,
+    ...tParams,
+    direction: document.getElementById('pbw-direction')?.value || 'dst',
+    bucket_seconds: parseInt(document.getElementById('pbw-bucket')?.value || '0', 10),
+    device_ids,
+    interfaces
+  };
+
+  try {
+    const res = await fetch('/api/v1/pattern/prefix-utilization', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || 'Prefix analysis failed', 'error');
+      if (badge) badge.innerText = 'Error';
+      return;
+    }
+
+    pbwLastResult = data;
+    const agg = data.aggregated || {};
+    document.getElementById('pbw-results')?.classList.remove('hidden');
+    // Initially show aggregated output only; keep conversations panel closed until clicked!
+    document.getElementById('pbw-conversations-panel')?.classList.add('hidden');
+
+    document.getElementById('pbw-agg-title').innerText =
+      (data.prefixes || []).length === 1 ? data.prefixes[0] : `${data.prefixes.length} Combined Prefixes`;
+    document.getElementById('pbw-source-badge').innerText =
+      data.data_source === 'flows_1m_agg' ? '1m Rollup' : 'Raw Flows';
+    document.getElementById('pbw-kpi-max').innerText = `${Number(agg.max_mbps || 0).toLocaleString()} Mbps`;
+    document.getElementById('pbw-kpi-peak-time').innerText = agg.peak_time ? `at ${_pbwFormatLocalTs(agg.peak_time)}` : 'No traffic in date';
+    document.getElementById('pbw-kpi-avg').innerText = `${Number(agg.avg_mbps || 0).toLocaleString()} Mbps`;
+    document.getElementById('pbw-kpi-p95').innerText = `${Number(agg.p95_mbps || 0).toLocaleString()} Mbps`;
+    document.getElementById('pbw-kpi-vol').innerText = `${Number(agg.total_gb || 0).toLocaleString()} GB`;
+    document.getElementById('pbw-kpi-flows').innerText = `${Number(agg.total_flows || 0).toLocaleString()} flows`;
+    document.getElementById('pbw-kpi-pps').innerText = `${Number(agg.peak_pps || 0).toLocaleString()} PPS`;
+    document.getElementById('pbw-kpi-count').innerText = `${agg.prefix_count || 0} prefix(es)`;
+    document.getElementById('pbw-chart-window').innerText =
+      `${_pbwFormatLocalTs(data.start_time)} → ${_pbwFormatLocalTs(data.end_time)} (${Math.round((data.bucket_seconds || 60) / 60)}m buckets)`;
+
+    if (badge) badge.innerText = `Done · ${agg.prefix_count} prefix(es) · ${data.data_source}`;
+
+    // Render per-prefix aggregated breakdown table
+    const tbody = document.getElementById('table-pbw-prefixes');
+    if (tbody) {
+      tbody.innerHTML = (data.per_prefix || []).map(p => {
+        const safeP = _fsEsc(p.prefix);
+        return `
+          <tr onclick="openPrefixConversations('${safeP}')" class="hover:bg-slate-800/60 cursor-pointer transition">
+            <td class="py-2.5 text-cyan-300 font-bold">${safeP}</td>
+            <td class="py-2.5 text-right text-emerald-400 font-bold">${Number(p.max_mbps || 0).toLocaleString()} Mbps</td>
+            <td class="py-2.5 text-amber-300 text-[11px]">${_pbwFormatLocalTs(p.peak_time)}</td>
+            <td class="py-2.5 text-right text-slate-200">${Number(p.avg_mbps || 0).toLocaleString()} Mbps</td>
+            <td class="py-2.5 text-right text-amber-400">${Number(p.p95_mbps || 0).toLocaleString()} Mbps</td>
+            <td class="py-2.5 text-right text-purple-300">${Number(p.total_gb || 0).toLocaleString()} GB</td>
+            <td class="py-2.5 text-right text-slate-300">${Number(p.share_pct || 0).toFixed(1)}%</td>
+            <td class="py-2.5 text-right">
+              <button type="button" onclick="event.stopPropagation(); openPrefixConversations('${safeP}')" class="px-2.5 py-1 rounded bg-cyan-600/20 hover:bg-cyan-600/40 text-cyan-300 border border-cyan-500/40 text-[10px] font-bold">
+                View Conversations
+              </button>
+            </td>
+          </tr>
+        `;
+      }).join('') || '<tr><td colspan="8" class="py-4 text-center text-slate-500">No prefix data found for selected date.</td></tr>';
+    }
+
+    renderPrefixPeakChart(data);
+  } catch (e) {
+    console.error('Prefix peak BW failed:', e);
+    showToast('Failed to calculate prefix peak BW', 'error');
+    if (badge) badge.innerText = 'Error';
+  }
+}
+
+function renderPrefixPeakChart(data) {
+  const dom = document.getElementById('chart-prefix-peak-bw');
+  if (!dom || typeof echarts === 'undefined') return;
+  if (!chartPrefixPeakBw) {
+    chartPrefixPeakBw = echarts.init(dom);
+  }
+  const ts = data.timeseries || [];
+  const xLabels = ts.map(p => _pbwFormatLocalTimeOnly(p.time_point));
+  const yVals = ts.map(p => p.mbps);
+  const peakPt = data.aggregated?.peak_time ? ts.findIndex(p => p.time_point === data.aggregated.peak_time) : -1;
+
+  const option = {
+    backgroundColor: 'transparent',
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: '#0f172a',
+      borderColor: '#334155',
+      textStyle: { color: '#e2e8f0', fontSize: 12 },
+      formatter: (params) => {
+        const pt = params && params[0];
+        if (!pt) return '';
+        const item = ts[pt.dataIndex];
+        return `<div style="font-family:monospace">
+          <div style="color:#94a3b8">${_pbwFormatLocalTs(item.time_point)}</div>
+          <div style="color:#34d399;font-weight:bold;margin-top:2px">Aggregated: ${Number(item.mbps).toLocaleString()} Mbps</div>
+          <div style="color:#38bdf8">Rate: ${Number(item.pps || 0).toLocaleString()} PPS</div>
+          <div style="color:#cbd5e1;font-size:10px;margin-top:3px">Click point for conversations ±15m</div>
+        </div>`;
+      }
+    },
+    grid: { left: 60, right: 24, top: 36, bottom: 32 },
+    xAxis: {
+      type: 'category',
+      data: xLabels,
+      axisLine: { lineStyle: { color: '#334155' } },
+      axisLabel: { color: '#94a3b8', fontSize: 10 }
+    },
+    yAxis: {
+      type: 'value',
+      name: 'Mbps',
+      nameTextStyle: { color: '#94a3b8', fontSize: 10 },
+      splitLine: { lineStyle: { color: 'rgba(148,163,184,0.12)' } },
+      axisLabel: { color: '#94a3b8', fontSize: 10 }
+    },
+    series: [{
+      name: 'Aggregated BW (Mbps)',
+      type: 'line',
+      smooth: 0.25,
+      showSymbol: ts.length <= 60,
+      lineStyle: { color: '#10b981', width: 2 },
+      areaStyle: {
+        color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+          { offset: 0, color: 'rgba(16,185,129,0.35)' },
+          { offset: 1, color: 'rgba(16,185,129,0.02)' }
+        ])
+      },
+      markPoint: peakPt >= 0 ? {
+        symbolSize: 54,
+        itemStyle: { color: '#f59e0b' },
+        label: { color: '#0f172a', fontWeight: 'bold', fontSize: 10 },
+        data: [{
+          name: 'Peak',
+          coord: [peakPt, yVals[peakPt]],
+          value: 'PEAK'
+        }]
+      } : undefined,
+      data: yVals
+    }]
+  };
+
+  chartPrefixPeakBw.setOption(option, true);
+  chartPrefixPeakBw.off('click');
+  chartPrefixPeakBw.on('click', (params) => {
+    const item = ts[params.dataIndex];
+    if (item && item.time_point) {
+      openPrefixConversations('ALL', item.time_point);
+    }
+  });
+  setTimeout(() => chartPrefixPeakBw?.resize(), 50);
+}
+
+async function openPrefixConversations(targetPrefix = 'ALL', focusIsoTime = null) {
+  if (!pbwLastResult) return;
+  pbwActiveConvTarget = targetPrefix;
+  pbwActiveConvPeakTime = focusIsoTime;
+
+  const panel = document.getElementById('pbw-conversations-panel');
+  panel?.classList.remove('hidden');
+
+  const prefixes = targetPrefix === 'ALL' ? pbwLastResult.prefixes : [targetPrefix];
+  let start_time = pbwLastResult.start_time;
+  let end_time = pbwLastResult.end_time;
+  if (focusIsoTime) {
+    const center = new Date(focusIsoTime).getTime();
+    start_time = new Date(center - 15 * 60 * 1000).toISOString();
+    end_time = new Date(center + 15 * 60 * 1000).toISOString();
+  }
+
+  document.getElementById('pbw-conv-title').innerText =
+    targetPrefix === 'ALL' ? `Detailed Conversations — ${prefixes.length} Combined Prefix(es)` : `Detailed Conversations — ${targetPrefix}`;
+  document.getElementById('pbw-conv-subtitle').innerText =
+    `${_pbwFormatLocalTs(start_time)} → ${_pbwFormatLocalTs(end_time)} · Loading...`;
+
+  const btnFull = document.getElementById('btn-pbw-win-full');
+  const btnPeak = document.getElementById('btn-pbw-win-peak');
+  if (btnFull && btnPeak) {
+    btnFull.className = focusIsoTime
+      ? 'px-2.5 py-1 rounded bg-slate-800 text-slate-300 border border-slate-700 font-semibold'
+      : 'px-2.5 py-1 rounded bg-cyan-600/30 text-cyan-300 border border-cyan-500/50 font-semibold';
+    btnPeak.className = focusIsoTime
+      ? 'px-2.5 py-1 rounded bg-amber-500/30 text-amber-300 border border-amber-500/50 font-semibold'
+      : 'px-2.5 py-1 rounded bg-slate-800 text-slate-300 border border-slate-700 font-semibold';
+  }
+
+  const { device_ids, interfaces } = _pbwActiveDevIfFilters();
+  try {
+    const res = await fetch('/api/v1/pattern/prefix-conversations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prefixes,
+        start_time,
+        end_time,
+        tz_offset_minutes: -new Date().getTimezoneOffset(),
+        direction: pbwLastResult.direction || 'dst',
+        device_ids,
+        interfaces,
+        limit: 150
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || 'Failed to load conversations', 'error');
+      return;
+    }
+    pbwLastConvData = data;
+    document.getElementById('pbw-conv-subtitle').innerText =
+      `${_pbwFormatLocalTs(data.start_time)} → ${_pbwFormatLocalTs(data.end_time)} · Source: ${data.data_source} · ${(data.conversations || []).length} rows`;
+
+    const noteEl = document.getElementById('pbw-conv-note');
+    if (noteEl) {
+      if (data.note) {
+        noteEl.textContent = data.note;
+        noteEl.classList.remove('hidden');
+      } else {
+        noteEl.classList.add('hidden');
+      }
+    }
+
+    const protoName = (p) => p === 6 ? 'TCP' : (p === 17 ? 'UDP' : (p === 58 ? 'ICMPv6' : (p === 1 ? 'ICMP' : (p ? `P/${p}` : ''))));
+    document.getElementById('table-pbw-conv-ips').innerHTML = (data.conversations || []).map(c => `
+      <tr class="hover:bg-slate-800/40">
+        <td class="py-2 text-cyan-300">${_fsEsc(c.src_ip)}</td>
+        <td class="py-2 text-slate-400 text-[11px]">${_fsEsc(c.src_as_name || 'AS' + c.src_as)}</td>
+        <td class="py-2 text-blue-300 font-semibold">${_fsEsc(c.dst_ip)}</td>
+        <td class="py-2 text-slate-400 text-[11px]">${_fsEsc(c.dst_as_name || 'AS' + c.dst_as)}</td>
+        <td class="py-2 text-slate-200">${_fsEsc(c.device_name)}</td>
+        <td class="py-2 text-cyan-300/90 text-[11px]">${_fsEsc(c.if_name)}${c.if_alias ? ` <span class="text-slate-500">(${_fsEsc(c.if_alias)})</span>` : ''}</td>
+        <td class="py-2 text-slate-300 text-[11px]">${_fsEsc(c.application)}${c.dst_port ? ` <span class="text-slate-500">${protoName(c.protocol)}/${c.dst_port}</span>` : ''}</td>
+        <td class="py-2 text-right text-emerald-400 font-bold">${Number(c.mbps || 0).toLocaleString()} Mbps</td>
+        <td class="py-2 text-right text-purple-300">${formatBytes(c.bytes || 0)}</td>
+        <td class="py-2 text-right text-slate-400">${Number(c.flows || 0).toLocaleString()}</td>
+      </tr>
+    `).join('') || '<tr><td colspan="10" class="py-4 text-center text-slate-500">No conversations found for this prefix and window.</td></tr>';
+
+    document.getElementById('table-pbw-conv-asns').innerHTML = (data.top_asns || []).map(a => `
+      <tr class="hover:bg-slate-800/40">
+        <td class="py-2 text-slate-200">AS${a.src_as} (${_fsEsc(a.src_as_name)})</td>
+        <td class="py-2 text-cyan-300 font-semibold">AS${a.dst_as} (${_fsEsc(a.dst_as_name)})</td>
+        <td class="py-2 text-right text-emerald-400 font-bold">${Number(a.mbps || 0).toLocaleString()} Mbps</td>
+        <td class="py-2 text-right text-purple-300">${formatBytes(a.bytes || 0)}</td>
+        <td class="py-2 text-right text-slate-400">${Number(a.share_pct || 0).toFixed(1)}%</td>
+      </tr>
+    `).join('') || '<tr><td colspan="5" class="py-4 text-center text-slate-500">No ASN pairs found.</td></tr>';
+
+    document.getElementById('table-pbw-conv-ifaces').innerHTML = (data.top_interfaces || []).map(i => `
+      <tr class="hover:bg-slate-800/40">
+        <td class="py-2 text-slate-200">${_fsEsc(i.device_name)}</td>
+        <td class="py-2 text-cyan-300 font-semibold">${_fsEsc(i.if_name)}${i.if_alias ? ` <span class="text-slate-400">(${_fsEsc(i.if_alias)})</span>` : ''}</td>
+        <td class="py-2 text-right text-emerald-400 font-bold">${Number(i.mbps || 0).toLocaleString()} Mbps</td>
+        <td class="py-2 text-right text-purple-300">${formatBytes(i.bytes || 0)}</td>
+        <td class="py-2 text-right text-slate-400">${Number(i.share_pct || 0).toFixed(1)}%</td>
+      </tr>
+    `).join('') || '<tr><td colspan="5" class="py-4 text-center text-slate-500">No interfaces found.</td></tr>';
+
+    document.getElementById('table-pbw-conv-apps').innerHTML = (data.top_applications || []).map(a => `
+      <tr class="hover:bg-slate-800/40">
+        <td class="py-2 text-slate-200 font-semibold">${_fsEsc(a.application)}</td>
+        <td class="py-2 text-slate-400">${a.dst_port || 'Any'}</td>
+        <td class="py-2 text-right text-emerald-400 font-bold">${Number(a.mbps || 0).toLocaleString()} Mbps</td>
+        <td class="py-2 text-right text-purple-300">${formatBytes(a.bytes || 0)}</td>
+        <td class="py-2 text-right text-slate-400">${Number(a.share_pct || 0).toFixed(1)}%</td>
+      </tr>
+    `).join('') || '<tr><td colspan="5" class="py-4 text-center text-slate-500">No applications found.</td></tr>';
+
+    panel?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  } catch (e) {
+    console.error('Failed to load prefix conversations:', e);
+    showToast('Failed to load prefix conversations', 'error');
+  }
+}
+
+function reloadPbwConvWindow(mode) {
+  if (mode === 'peak') {
+    const pt = pbwActiveConvPeakTime || pbwLastResult?.aggregated?.peak_time;
+    if (!pt) {
+      showToast('No peak timestamp available for this date', 'error');
+      return;
+    }
+    openPrefixConversations(pbwActiveConvTarget, pt);
+  } else {
+    openPrefixConversations(pbwActiveConvTarget, null);
+  }
+}
+
+function switchPbwConvTab(tab) {
+  ['ips', 'asns', 'ifaces', 'apps'].forEach(t => {
+    document.getElementById(`pbw-cpanel-${t}`)?.classList.toggle('hidden', t !== tab);
+    const btn = document.getElementById(`pbw-ctab-${t}`);
+    if (btn) {
+      btn.className = t === tab
+        ? 'px-3 py-1 rounded bg-cyan-600/20 text-cyan-300 border border-cyan-500/40 font-bold'
+        : 'px-3 py-1 rounded bg-slate-800 text-slate-400 border border-slate-700 font-semibold';
+    }
+  });
+}
+
+function closePbwConversations() {
+  document.getElementById('pbw-conversations-panel')?.classList.add('hidden');
+}
+
+function openPbwInSankey() {
+  if (!pbwLastResult) return;
+  const prefixes = pbwActiveConvTarget === 'ALL' ? pbwLastResult.prefixes : [pbwActiveConvTarget];
+  const dstEl = document.getElementById('pat-dst-prefix');
+  if (dstEl) dstEl.value = prefixes.join(', ');
+  const sEl = document.getElementById('pat-start-datetime');
+  const eEl = document.getElementById('pat-end-datetime');
+  if (sEl && pbwLastResult.start_time) sEl.value = pbwLastResult.start_time.slice(0, 16);
+  if (eEl && pbwLastResult.end_time) eEl.value = pbwLastResult.end_time.slice(0, 16);
+  switchPatternStudioMode('multiview');
+  switchGraphView('sankey');
+  executePatternQuery();
+}
+
+function exportPbwConversationsCsv() {
+  if (!pbwLastConvData || !pbwLastConvData.conversations?.length) {
+    showToast('No conversation data to export', 'error');
+    return;
+  }
+  const rows = [['Source IP', 'Src ASN', 'Dest IP', 'Dst ASN', 'Router', 'Interface', 'ifAlias', 'Application', 'Port', 'Rate Mbps', 'Bytes', 'Flows']];
+  for (const c of pbwLastConvData.conversations) {
+    rows.push([
+      c.src_ip, c.src_as_name, c.dst_ip, c.dst_as_name, c.device_name,
+      c.if_name, c.if_alias, c.application, c.dst_port, c.mbps, c.bytes, c.flows
+    ]);
+  }
+  const csv = rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `aegisflow_prefix_conversations_${Date.now()}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
 }

@@ -3,6 +3,19 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.15.0] - 2026-12-31
+
+### Added
+- **Single & Multi-Prefix Max (Peak) BW Utilization Analyzer by Date (`analytics/pattern_engine.py`, `api/main.py`)**:
+  - Added `TrafficPatternEngine.get_prefix_peak_utilization()` and `POST /api/v1/pattern/prefix-utilization` computing true coincident combined **Max (Peak) BW**, exact **Peak Time**, **Average BW**, **95th Percentile**, **Peak PPS**, **Total Volume**, and per-prefix breakdown across 1 or multiple IPv4/IPv6 prefixes on any selected local calendar date or custom range — with zero double-counting on overlapping prefixes.
+  - Uses `flows_1m_agg` fast path for `/24` (IPv4) and `/48` (IPv6) or broader destination prefixes (works across full 90-day retention) and falls back seamlessly to `raw_flows` for host/narrower/source/both-direction queries.
+  - Added `TrafficPatternEngine.get_prefix_conversations()` and `POST /api/v1/pattern/prefix-conversations` triggered **on demand** only when clicking the aggregated output card, chart peak/point, or individual prefix row — returning IP-to-IP conversations, ASN-to-ASN matrix, Router/Interface (`ifAlias`) breakdown, and Applications/Ports (with automatic `flows_1m_agg` rollup fallback when older raw flows have rotated out).
+  - Enforces server-side RBAC scoping and `max_time_window_minutes` clamping on both endpoints.
+- **Prefix Peak BW UI Mode & Drill-Down (`ui/index.html`, `ui/js/app.js`, `ui/sw.js`)**:
+  - Added **Prefix Peak BW** sidebar shortcut (`#nav-prefix-bw`) and 3rd Traffic Pattern Studio mode (`#container-studio-prefix-bw`) with local-time date picker (`Today`, `Yesterday`, `Custom Range`), Direction & Bucket Resolution selectors, clickable **Aggregated Output** card, interactive ECharts trend chart with explicit **PEAK** marker (click any point for ±15m conversations), and clickable per-prefix breakdown table.
+  - Added on-demand **Detailed Conversations** panel with **Full Selected Date** vs **Peak Window ±15m** toggle, 4 sub-tabs, CSV export, and **Open in Sankey**.
+  - Bumped static assets to `?v=2.15.0` and PWA cache to `aegisflow-pwa-v2.15.0`.
+
 ## [2.14.0] - 2026-12-31
 
 ### Added
