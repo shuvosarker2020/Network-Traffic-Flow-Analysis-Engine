@@ -5494,6 +5494,17 @@ async function runPrefixPeakAnalysis() {
     return;
   }
   const badge = document.getElementById('pbw-status-badge');
+  const errBanner = document.getElementById('pbw-error-banner');
+  const showPbwBanner = (msg, kind = 'error') => {
+    if (!errBanner) return;
+    if (!msg) { errBanner.classList.add('hidden'); errBanner.textContent = ''; return; }
+    errBanner.className = kind === 'error'
+      ? 'p-3 rounded-xl text-xs font-mono bg-red-950/50 border border-red-500/40 text-red-200'
+      : 'p-3 rounded-xl text-xs font-mono bg-amber-950/40 border border-amber-500/40 text-amber-200';
+    errBanner.textContent = msg;
+    errBanner.classList.remove('hidden');
+  };
+  showPbwBanner('');
   if (badge) badge.innerText = 'Calculating peak BW...';
 
   const tParams = _pbwBuildTimeParams();
@@ -5513,10 +5524,14 @@ async function runPrefixPeakAnalysis() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      showToast(data.error || 'Prefix analysis failed', 'error');
-      if (badge) badge.innerText = 'Error';
+      const msg = res.status === 404
+        ? 'Backend API route /api/v1/pattern/prefix-utilization not found (HTTP 404) — restart the AegisFlow backend service on the server after git pull, then hard-refresh.'
+        : (data.error || data.detail || `Prefix analysis failed (HTTP ${res.status})`);
+      showPbwBanner(msg, 'error');
+      showToast(msg, 'error');
+      if (badge) badge.innerText = `Error (${res.status})`;
       return;
     }
 
@@ -5525,11 +5540,12 @@ async function runPrefixPeakAnalysis() {
     document.getElementById('pbw-results')?.classList.remove('hidden');
     // Initially show aggregated output only; keep conversations panel closed until clicked!
     document.getElementById('pbw-conversations-panel')?.classList.add('hidden');
+    if (data.hint) showPbwBanner(data.hint, 'warn');
 
     document.getElementById('pbw-agg-title').innerText =
       (data.prefixes || []).length === 1 ? data.prefixes[0] : `${data.prefixes.length} Combined Prefixes`;
     document.getElementById('pbw-source-badge').innerText =
-      data.data_source === 'flows_1m_agg' ? '1m Rollup' : 'Raw Flows';
+      data.data_source === 'flows_1m_agg' ? '1m Rollup (Dst)' : (data.data_source === 'src_prefix_1m_agg' ? '1m Rollup (Src)' : 'Raw Flows');
     document.getElementById('pbw-kpi-max').innerText = `${Number(agg.max_mbps || 0).toLocaleString()} Mbps`;
     document.getElementById('pbw-kpi-peak-time').innerText = agg.peak_time ? `at ${_pbwFormatLocalTs(agg.peak_time)}` : 'No traffic in date';
     document.getElementById('pbw-kpi-avg').innerText = `${Number(agg.avg_mbps || 0).toLocaleString()} Mbps`;
@@ -5705,9 +5721,13 @@ async function openPrefixConversations(targetPrefix = 'ALL', focusIsoTime = null
         limit: 150
       })
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      showToast(data.error || 'Failed to load conversations', 'error');
+      const msg = res.status === 404
+        ? 'Backend API route /api/v1/pattern/prefix-conversations not found (HTTP 404) — restart the AegisFlow backend service on the server.'
+        : (data.error || data.detail || `Failed to load conversations (HTTP ${res.status})`);
+      showToast(msg, 'error');
+      document.getElementById('pbw-conv-subtitle').innerText = msg;
       return;
     }
     pbwLastConvData = data;

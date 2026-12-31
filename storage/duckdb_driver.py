@@ -357,6 +357,20 @@ class DuckDBStorageEngine(BaseStorageEngine):
             except Exception:
                 self._agg_1m_cols = None
 
+            # 6. Lightweight 1-Minute Source-Prefix Rollup Table (enables 90-day Source Prefix Peak BW)
+            self.con.execute("""
+            CREATE TABLE IF NOT EXISTS src_prefix_1m_agg (
+                timestamp TIMESTAMP,
+                device_id VARCHAR,
+                in_ifindex INTEGER,
+                out_ifindex INTEGER,
+                src_prefix24 VARCHAR,
+                packets BIGINT,
+                bytes BIGINT,
+                flow_count BIGINT
+            );
+            """)
+
     def insert_flows(self, records: List[Dict[str, Any]]) -> int:
         if not records:
             return 0
@@ -377,6 +391,7 @@ class DuckDBStorageEngine(BaseStorageEngine):
 
         rows = []
         agg_map: Dict[tuple, list] = {}
+        src_agg_map: Dict[tuple, list] = {}
         for r in records:
             ts = _to_utc_naive(r.get("timestamp"))
             dev_id = r.get("device_id", "unknown")
@@ -473,7 +488,21 @@ class DuckDBStorageEngine(BaseStorageEngine):
                 entry[24] += bytes_v
                 entry[25] += 1
 
+            src_p24 = _normalize_dst_prefix(r.get("src_ip", "0.0.0.0"))
+            src_agg_key = (bucket_1m, dev_id, in_ifindex, out_ifindex, src_p24)
+            s_entry = src_agg_map.get(src_agg_key)
+            if s_entry is None:
+                src_agg_map[src_agg_key] = [
+                    bucket_1m, dev_id, in_ifindex, out_ifindex, src_p24,
+                    packets, bytes_v, 1
+                ]
+            else:
+                s_entry[5] += packets
+                s_entry[6] += bytes_v
+                s_entry[7] += 1
+
         agg_rows = list(agg_map.values())
+        src_agg_rows = list(src_agg_map.values())
 
         with self._rwlock.write_lock():
             inserted_raw = 0
@@ -513,6 +542,15 @@ class DuckDBStorageEngine(BaseStorageEngine):
                         del agg_app
                     except Exception as agg_err:
                         logger.warning(f"flows_1m_agg appender warning: {agg_err}")
+
+                if src_agg_rows:
+                    try:
+                        src_app = cur.appender("src_prefix_1m_agg")
+                        src_app.append_rows(src_agg_rows)
+                        src_app.flush()
+                        del src_app
+                    except Exception as src_err:
+                        logger.warning(f"src_prefix_1m_agg appender warning: {src_err}")
 
                 return inserted_raw
             finally:
@@ -619,13 +657,20 @@ class DuckDBStorageEngine(BaseStorageEngine):
             try:
                 has_old_raw = bool(cur.execute(f"SELECT 1 FROM raw_flows WHERE timestamp < TIMESTAMP '{raw_cutoff}' LIMIT 1;").fetchone())
                 has_old_agg = bool(cur.execute(f"SELECT 1 FROM flows_1m_agg WHERE timestamp < TIMESTAMP '{agg_cutoff}' LIMIT 1;").fetchone())
+                has_old_src = False
+                try:
+                    has_old_src = bool(cur.execute(f"SELECT 1 FROM src_prefix_1m_agg WHERE timestamp < TIMESTAMP '{agg_cutoff}' LIMIT 1;").fetchone())
+                except Exception:
+                    pass
                 if has_old_raw:
                     cur.execute(f"DELETE FROM raw_flows WHERE timestamp < TIMESTAMP '{raw_cutoff}';")
                 if has_old_agg:
                     cur.execute(f"DELETE FROM flows_1m_agg WHERE timestamp < TIMESTAMP '{agg_cutoff}';")
-                if has_old_raw or has_old_agg:
+                if has_old_src:
+                    cur.execute(f"DELETE FROM src_prefix_1m_agg WHERE timestamp < TIMESTAMP '{agg_cutoff}';")
+                if has_old_raw or has_old_agg or has_old_src:
                     cur.execute("CHECKPOINT;")
-                return {"status": "OK", "raw_cutoff": raw_cutoff, "agg_cutoff": agg_cutoff, "pruned": has_old_raw or has_old_agg}
+                return {"status": "OK", "raw_cutoff": raw_cutoff, "agg_cutoff": agg_cutoff, "pruned": has_old_raw or has_old_agg or has_old_src}
             except Exception as e:
                 logger.error(f"Retention prune failed: {e}")
                 return {"status": "ERROR", "error": str(e)}
@@ -643,6 +688,10 @@ class DuckDBStorageEngine(BaseStorageEngine):
             try:
                 cur.execute("DELETE FROM raw_flows;")
                 cur.execute("DELETE FROM flows_1m_agg;")
+                try:
+                    cur.execute("DELETE FROM src_prefix_1m_agg;")
+                except Exception:
+                    pass
                 cur.execute("DELETE FROM flows_5m_rollup;")
                 cur.execute("DELETE FROM alerts;")
                 cur.execute("CHECKPOINT;")

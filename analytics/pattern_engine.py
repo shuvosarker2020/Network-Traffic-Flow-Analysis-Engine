@@ -2207,25 +2207,30 @@ class TrafficPatternEngine:
     # ================= PREFIX PEAK BW UTILIZATION & DRILL-DOWN CONVERSATIONS =================
 
     @staticmethod
-    def _prefix_to_agg_clause(prefix_str: str) -> Optional[str]:
-        """Converts an IPv4 (/0../24) or IPv6 (/0../48) CIDR to a flows_1m_agg dst_prefix24 SQL clause."""
+    def _prefix_to_col_agg_clause(prefix_str: str, col_name: str = "dst_prefix24") -> Optional[str]:
+        """Converts an IPv4 (/0../24) or IPv6 (/0../48) CIDR to a 1m rollup prefix SQL clause."""
         try:
             net = ipaddress.ip_network(str(prefix_str).strip(), strict=False)
             start_i = int(net.network_address)
             end_i = int(net.broadcast_address)
             if net.version == 4 and net.prefixlen <= 24:
                 return (
-                    f"(strpos(dst_prefix24, ':') = 0 AND strpos(dst_prefix24, '.') > 0 "
-                    f"AND {ip_to_int_sql('split_part(dst_prefix24, \'/\', 1)')} BETWEEN {start_i} AND {end_i})"
+                    f"(strpos({col_name}, ':') = 0 AND strpos({col_name}, '.') > 0 "
+                    f"AND {ip_to_int_sql(f'split_part({col_name}, \'/\', 1)')} BETWEEN {start_i} AND {end_i})"
                 )
             if net.version == 6 and net.prefixlen <= 48:
                 return (
-                    f"(strpos(dst_prefix24, ':') > 0 "
-                    f"AND ipv6_hex32(split_part(dst_prefix24, '/', 1)) BETWEEN '{start_i:032x}' AND '{end_i:032x}')"
+                    f"(strpos({col_name}, ':') > 0 "
+                    f"AND ipv6_hex32(split_part({col_name}, '/', 1)) BETWEEN '{start_i:032x}' AND '{end_i:032x}')"
                 )
             return None
         except Exception:
             return None
+
+    @staticmethod
+    def _prefix_to_agg_clause(prefix_str: str) -> Optional[str]:
+        """Converts an IPv4 (/0../24) or IPv6 (/0../48) CIDR to a flows_1m_agg dst_prefix24 SQL clause."""
+        return TrafficPatternEngine._prefix_to_col_agg_clause(prefix_str, "dst_prefix24")
 
     @staticmethod
     def _parse_iso_to_utc_naive(val: str) -> Optional[datetime]:
@@ -2310,6 +2315,7 @@ class TrafficPatternEngine:
         device_ids: Any = None,
         interfaces: Any = None,
         user_scope: Optional[Dict[str, Any]] = None,
+        agg_col: str = "dst_prefix24",
     ) -> Tuple[List[str], List[str]]:
         """Returns (per_prefix_sql_list, common_outer_and_clauses)."""
         from enrichment.snmp_cache import snmp_cache
@@ -2317,7 +2323,7 @@ class TrafficPatternEngine:
         per_pfx: List[str] = []
         for p in prefixes:
             if use_agg:
-                cl = self._prefix_to_agg_clause(p)
+                cl = self._prefix_to_col_agg_clause(p, agg_col)
                 if cl:
                     per_pfx.append(cl)
             else:
@@ -2337,10 +2343,41 @@ class TrafficPatternEngine:
             common.extend(compile_multi_field_clauses("device_id", device_ids, use_agg=use_agg, snmp_cache=snmp_cache))
         if interfaces:
             common.extend(compile_multi_field_clauses("interface", interfaces, use_agg=use_agg, snmp_cache=snmp_cache))
-        scope_sql = build_user_scope_sql(user_scope, use_agg=use_agg)
-        if scope_sql:
-            common.append(scope_sql)
+        if use_agg and agg_col == "src_prefix24":
+            # src_prefix_1m_agg only contains device_id, in_ifindex, out_ifindex, src_prefix24
+            if user_scope:
+                if user_scope.get("allowed_devices"):
+                    common.extend(compile_multi_field_clauses("device_id", user_scope["allowed_devices"], use_agg=True, snmp_cache=snmp_cache))
+                if user_scope.get("allowed_interfaces"):
+                    common.extend(compile_multi_field_clauses("interface", user_scope["allowed_interfaces"], use_agg=True, snmp_cache=snmp_cache))
+                ip_v = str(user_scope.get("allowed_ip_versions") or "").strip()
+                if ip_v == "6":
+                    common.append("strpos(src_prefix24, ':') > 0")
+                elif ip_v == "4":
+                    common.append("strpos(src_prefix24, ':') = 0")
+        else:
+            scope_sql = build_user_scope_sql(user_scope, use_agg=use_agg)
+            if scope_sql:
+                common.append(scope_sql)
         return per_pfx, common
+
+    def _has_src_agg_data(self, where_clause: str) -> bool:
+        try:
+            rows = self.storage.query(f"SELECT 1 AS ok FROM src_prefix_1m_agg WHERE {where_clause} LIMIT 1;")
+            return bool(rows)
+        except Exception:
+            return False
+
+    @staticmethod
+    def _scope_allows_src_agg(user_scope: Optional[Dict[str, Any]]) -> bool:
+        if not user_scope:
+            return True
+        if scope_requires_raw_flows(user_scope):
+            return False
+        for k in ("allowed_asns", "allowed_sites", "allowed_upstreams", "allowed_prefixes"):
+            if user_scope.get(k):
+                return False
+        return True
 
     @staticmethod
     def _choose_bucket_seconds(duration_sec: int, requested: int = 0) -> int:
@@ -2384,24 +2421,50 @@ class TrafficPatternEngine:
 
         # Smart table selection: prefer 1m rollup when compatible & populated (fast across 90 days)
         use_agg = False
-        agg_compatible = (
+        src_table = "raw_flows"
+        agg_col = "dst_prefix24"
+        if (
             eff_dir == "dst"
             and not scope_requires_raw_flows(user_scope)
             and all(self._prefix_to_agg_clause(p) is not None for p in norm_prefixes)
-        )
-        if agg_compatible:
+        ):
             agg_pfxs, agg_common = self._build_prefix_where_parts(
-                norm_prefixes, eff_dir, True, time_clause, device_ids, interfaces, user_scope
+                norm_prefixes, eff_dir, True, time_clause, device_ids, interfaces, user_scope, agg_col="dst_prefix24"
             )
             if agg_pfxs:
                 cand_where = " AND ".join(agg_common + ["(" + " OR ".join(agg_pfxs) + ")"])
                 if self._has_agg_data(cand_where):
                     use_agg = True
+                    src_table = "flows_1m_agg"
+        elif (
+            eff_dir == "src"
+            and self._scope_allows_src_agg(user_scope)
+            and all(self._prefix_to_col_agg_clause(p, "src_prefix24") is not None for p in norm_prefixes)
+        ):
+            # Prefer raw_flows when present; fall back to 90-day src_prefix_1m_agg when raw window rotated out
+            raw_pfxs_chk, raw_common_chk = self._build_prefix_where_parts(
+                norm_prefixes, eff_dir, False, time_clause, device_ids, interfaces, user_scope
+            )
+            raw_chk_where = " AND ".join(raw_common_chk + ["(" + " OR ".join(raw_pfxs_chk) + ")"])
+            has_raw = False
+            try:
+                has_raw = bool(self.storage.query(f"SELECT 1 AS ok FROM raw_flows WHERE {raw_chk_where} LIMIT 1;"))
+            except Exception:
+                has_raw = False
+            if not has_raw:
+                s_pfxs, s_common = self._build_prefix_where_parts(
+                    norm_prefixes, eff_dir, True, time_clause, device_ids, interfaces, user_scope, agg_col="src_prefix24"
+                )
+                if s_pfxs:
+                    s_where = " AND ".join(s_common + ["(" + " OR ".join(s_pfxs) + ")"])
+                    if self._has_src_agg_data(s_where):
+                        use_agg = True
+                        src_table = "src_prefix_1m_agg"
+                        agg_col = "src_prefix24"
 
-        src_table = "flows_1m_agg" if use_agg else "raw_flows"
         cnt_expr = "COALESCE(SUM(flow_count), 0)" if use_agg else "COUNT(*)"
         per_pfx_sql, common_clauses = self._build_prefix_where_parts(
-            norm_prefixes, eff_dir, use_agg, time_clause, device_ids, interfaces, user_scope
+            norm_prefixes, eff_dir, use_agg, time_clause, device_ids, interfaces, user_scope, agg_col=agg_col
         )
         combined_where = " AND ".join(common_clauses + ["(" + " OR ".join(per_pfx_sql) + ")"])
 
@@ -2502,6 +2565,16 @@ class TrafficPatternEngine:
 
         per_prefix.sort(key=lambda x: x["max_mbps"], reverse=True)
 
+        hint = ""
+        if total_bytes == 0 and eff_dir in ("src", "both"):
+            end_dt = self._parse_iso_to_utc_naive(end_iso)
+            if end_dt and (utc_now_naive() - end_dt).total_seconds() > 7200:
+                hint = (
+                    "No flows found for this historical date in raw_flows (recent 2h retention). "
+                    "90-day Source Prefix rollup (src_prefix_1m_agg) starts collecting from v2.15.1 onward; "
+                    "try 'Destination Prefix' to view earlier historical dates from flows_1m_agg."
+                )
+
         return {
             "prefixes": norm_prefixes,
             "direction": eff_dir,
@@ -2509,6 +2582,7 @@ class TrafficPatternEngine:
             "end_time": end_iso,
             "bucket_seconds": bucket_sec,
             "data_source": src_table,
+            "hint": hint,
             "aggregated": {
                 "max_mbps": round(peak_mbps, 2),
                 "peak_time": peak_time,

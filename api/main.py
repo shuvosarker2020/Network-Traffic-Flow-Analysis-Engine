@@ -1559,6 +1559,9 @@ async def get_prefix_peak_utilization_endpoint(request: Request):
         )
     except ValueError as e:
         return JSONResponse(status_code=400, content={"error": str(e)})
+    except Exception as e:
+        logger.exception(f"Prefix utilization query failed: {e}")
+        return JSONResponse(status_code=500, content={"error": f"Prefix query failed: {e}"})
 
 @app.post("/api/v1/pattern/prefix-conversations")
 async def get_prefix_conversations_endpoint(request: Request):
@@ -1588,6 +1591,9 @@ async def get_prefix_conversations_endpoint(request: Request):
         )
     except ValueError as e:
         return JSONResponse(status_code=400, content={"error": str(e)})
+    except Exception as e:
+        logger.exception(f"Prefix conversations query failed: {e}")
+        return JSONResponse(status_code=500, content={"error": f"Prefix conversations failed: {e}"})
 
 @app.post("/api/v1/pattern/compare")
 async def compare_traffic_patterns_endpoint(request: Request):

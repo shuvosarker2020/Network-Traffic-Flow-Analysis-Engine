@@ -3,6 +3,17 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.15.1] - 2026-12-31
+
+### Added & Fixed
+- **90-Day Source-Prefix 1m Rollup (`storage/duckdb_driver.py`, `analytics/pattern_engine.py`)**:
+  - Added lightweight `src_prefix_1m_agg` rollup table (pruned/cleared alongside `flows_1m_agg`) so **Source Prefix** Peak BW queries continue working across the full 90-day retention window after `raw_flows` rotates out (with strict RBAC scoping for device/interface/IP-version accounts).
+  - Added contextual `hint` message when historical `Source Prefix` / `Both` queries predate `src_prefix_1m_agg` collection.
+- **Prefix Peak BW Diagnostics & Error Reporting (`api/main.py`, `ui/index.html`, `ui/js/app.js`, `ui/sw.js`)**:
+  - Added structured JSON `500` exception handling on `POST /api/v1/pattern/prefix-utilization` and `POST /api/v1/pattern/prefix-conversations`.
+  - Added inline `#pbw-error-banner` showing exact HTTP status, error message, historical hints, and an explicit backend restart message on HTTP `404` (when updated UI runs against a stale backend process).
+  - Bumped static assets to `?v=2.15.1` and PWA cache to `aegisflow-pwa-v2.15.1`.
+
 ## [2.15.0] - 2026-12-31
 
 ### Added
