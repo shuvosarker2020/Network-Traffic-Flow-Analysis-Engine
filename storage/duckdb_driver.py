@@ -82,7 +82,11 @@ class DuckDBStorageEngine(BaseStorageEngine):
         self.con.execute(f"PRAGMA threads={threads};")
         self.con.execute("PRAGMA memory_limit='4GB';")
         try:
-            self.con.execute("PRAGMA max_temp_directory_size='2GB';")
+            self.con.execute("PRAGMA preserve_insertion_order=false;")
+        except Exception:
+            pass
+        try:
+            self.con.execute("PRAGMA max_temp_directory_size='16GB';")
         except Exception:
             pass
         if not read_only:
@@ -416,6 +420,18 @@ class DuckDBStorageEngine(BaseStorageEngine):
             );
             """)
 
+            # 8. Lightweight completed-hour watermark table (zero-scan hourly rollup tracking)
+            self.con.execute("""
+            CREATE TABLE IF NOT EXISTS rollup_completed_hours (
+                hour_ts TIMESTAMP PRIMARY KEY,
+                pruned BOOLEAN DEFAULT FALSE
+            );
+            """)
+            try:
+                self.con.execute("ALTER TABLE rollup_completed_hours ADD COLUMN IF NOT EXISTS pruned BOOLEAN DEFAULT FALSE;")
+            except Exception:
+                pass
+
     def insert_flows(self, records: List[Dict[str, Any]]) -> int:
         if not records:
             return 0
@@ -692,164 +708,234 @@ class DuckDBStorageEngine(BaseStorageEngine):
 
     def _rollup_window_locked(self, cur, start_ts_str: str, end_ts_str: str) -> None:
         """Idempotently aggregates [start_ts_str, end_ts_str) from 1m tables into 1h tables (caller holds write_lock)."""
-        cur.execute(
-            f"DELETE FROM flows_1h_agg WHERE timestamp >= TIMESTAMP '{start_ts_str}' AND timestamp < TIMESTAMP '{end_ts_str}';"
-        )
-        cur.execute(f"""
-            INSERT INTO flows_1h_agg (
-                timestamp, device_id, device_name, vendor, site,
-                in_ifindex, in_if_name, out_ifindex, out_if_name,
-                src_as, src_as_name, dst_as, dst_as_name, dst_as_category,
-                src_country, dst_country, dst_cloud, dst_prefix24,
-                application, app_category, flow_direction,
-                upstream_provider, service_name,
-                packets, bytes, flow_count
+        has_dst = bool(cur.execute(
+            f"SELECT 1 FROM flows_1m_agg WHERE timestamp >= TIMESTAMP '{start_ts_str}' AND timestamp < TIMESTAMP '{end_ts_str}' LIMIT 1;"
+        ).fetchone())
+        if has_dst:
+            cur.execute(
+                f"DELETE FROM flows_1h_agg WHERE timestamp >= TIMESTAMP '{start_ts_str}' AND timestamp < TIMESTAMP '{end_ts_str}';"
             )
-            SELECT
-                date_trunc('hour', timestamp) AS timestamp,
-                device_id,
-                MAX(device_name),
-                MAX(vendor),
-                MAX(site),
-                in_ifindex,
-                MAX(in_if_name),
-                out_ifindex,
-                MAX(out_if_name),
-                src_as,
-                MAX(src_as_name),
-                dst_as,
-                MAX(dst_as_name),
-                MAX(dst_as_category),
-                MAX(src_country),
-                MAX(dst_country),
-                MAX(dst_cloud),
-                dst_prefix24,
-                application,
-                MAX(app_category),
-                flow_direction,
-                MAX(upstream_provider),
-                MAX(service_name),
-                SUM(packets),
-                SUM(bytes),
-                SUM(flow_count)
-            FROM flows_1m_agg
-            WHERE timestamp >= TIMESTAMP '{start_ts_str}' AND timestamp < TIMESTAMP '{end_ts_str}'
-            GROUP BY
-                date_trunc('hour', timestamp),
-                device_id, in_ifindex, out_ifindex,
-                src_as, dst_as, dst_prefix24, application, flow_direction;
-        """)
+            cur.execute(f"""
+                INSERT INTO flows_1h_agg (
+                    timestamp, device_id, device_name, vendor, site,
+                    in_ifindex, in_if_name, out_ifindex, out_if_name,
+                    src_as, src_as_name, dst_as, dst_as_name, dst_as_category,
+                    src_country, dst_country, dst_cloud, dst_prefix24,
+                    application, app_category, flow_direction,
+                    upstream_provider, service_name,
+                    packets, bytes, flow_count
+                )
+                SELECT
+                    date_trunc('hour', timestamp) AS timestamp,
+                    device_id,
+                    MAX(device_name),
+                    MAX(vendor),
+                    MAX(site),
+                    in_ifindex,
+                    MAX(in_if_name),
+                    out_ifindex,
+                    MAX(out_if_name),
+                    src_as,
+                    MAX(src_as_name),
+                    dst_as,
+                    MAX(dst_as_name),
+                    MAX(dst_as_category),
+                    MAX(src_country),
+                    MAX(dst_country),
+                    MAX(dst_cloud),
+                    dst_prefix24,
+                    application,
+                    MAX(app_category),
+                    flow_direction,
+                    MAX(upstream_provider),
+                    MAX(service_name),
+                    SUM(packets),
+                    SUM(bytes),
+                    SUM(flow_count)
+                FROM flows_1m_agg
+                WHERE timestamp >= TIMESTAMP '{start_ts_str}' AND timestamp < TIMESTAMP '{end_ts_str}'
+                GROUP BY
+                    date_trunc('hour', timestamp),
+                    device_id, in_ifindex, out_ifindex,
+                    src_as, dst_as, dst_prefix24, application, flow_direction;
+            """)
 
-        cur.execute(
-            f"DELETE FROM src_prefix_1h_agg WHERE timestamp >= TIMESTAMP '{start_ts_str}' AND timestamp < TIMESTAMP '{end_ts_str}';"
-        )
-        cur.execute(f"""
-            INSERT INTO src_prefix_1h_agg (
-                timestamp, device_id, in_ifindex, out_ifindex, src_prefix24,
-                packets, bytes, flow_count
+        has_src = bool(cur.execute(
+            f"SELECT 1 FROM src_prefix_1m_agg WHERE timestamp >= TIMESTAMP '{start_ts_str}' AND timestamp < TIMESTAMP '{end_ts_str}' LIMIT 1;"
+        ).fetchone())
+        if has_src:
+            cur.execute(
+                f"DELETE FROM src_prefix_1h_agg WHERE timestamp >= TIMESTAMP '{start_ts_str}' AND timestamp < TIMESTAMP '{end_ts_str}';"
             )
-            SELECT
-                date_trunc('hour', timestamp) AS timestamp,
-                device_id,
-                in_ifindex,
-                out_ifindex,
-                src_prefix24,
-                SUM(packets),
-                SUM(bytes),
-                SUM(flow_count)
-            FROM src_prefix_1m_agg
-            WHERE timestamp >= TIMESTAMP '{start_ts_str}' AND timestamp < TIMESTAMP '{end_ts_str}'
-            GROUP BY
-                date_trunc('hour', timestamp),
-                device_id, in_ifindex, out_ifindex, src_prefix24;
-        """)
+            cur.execute(f"""
+                INSERT INTO src_prefix_1h_agg (
+                    timestamp, device_id, in_ifindex, out_ifindex, src_prefix24,
+                    packets, bytes, flow_count
+                )
+                SELECT
+                    date_trunc('hour', timestamp) AS timestamp,
+                    device_id,
+                    in_ifindex,
+                    out_ifindex,
+                    src_prefix24,
+                    SUM(packets),
+                    SUM(bytes),
+                    SUM(flow_count)
+                FROM src_prefix_1m_agg
+                WHERE timestamp >= TIMESTAMP '{start_ts_str}' AND timestamp < TIMESTAMP '{end_ts_str}'
+                GROUP BY
+                    date_trunc('hour', timestamp),
+                    device_id, in_ifindex, out_ifindex, src_prefix24;
+            """)
 
-    def rollup_to_hourly(self, max_days_per_call: int = 3) -> Dict[str, Any]:
+    def _get_unrolled_hours_locked(self, cur, cutoff_hour: datetime.datetime) -> List[datetime.datetime]:
         """
-        Incrementally rolls up flows_1m_agg & src_prefix_1m_agg into flows_1h_agg & src_prefix_1h_agg.
-        Step A: refreshes the recent 3-hour window (current + previous 2 hours).
-        Step B: backfills up to max_days_per_call un-rolled historical UTC days (newest first),
-                releasing the write lock between day chunks so live ingestion never stalls.
+        Zero-scan discovery of un-rolled UTC hours (newest first) using O(1) zonemap MIN/MAX bounds
+        and the compact rollup_completed_hours tracking table (never scans 163 GB with DISTINCT!).
+        """
+        bounds = []
+        for tbl in ("flows_1m_agg", "src_prefix_1m_agg"):
+            try:
+                r = cur.execute(f"SELECT MIN(timestamp), MAX(timestamp) FROM {tbl};").fetchone()
+                if r and r[0] is not None and r[1] is not None:
+                    mn = r[0].replace(tzinfo=None) if hasattr(r[0], "tzinfo") and r[0].tzinfo is not None else r[0]
+                    mx = r[1].replace(tzinfo=None) if hasattr(r[1], "tzinfo") and r[1].tzinfo is not None else r[1]
+                    if isinstance(mn, str):
+                        mn = datetime.datetime.fromisoformat(mn.replace("Z", "").replace(" ", "T"))
+                    if isinstance(mx, str):
+                        mx = datetime.datetime.fromisoformat(mx.replace("Z", "").replace(" ", "T"))
+                    bounds.append((mn, mx))
+            except Exception:
+                pass
+        if not bounds:
+            return []
+
+        min_hr = min(b[0] for b in bounds).replace(minute=0, second=0, microsecond=0)
+        max_hr = max(b[1] for b in bounds).replace(minute=0, second=0, microsecond=0)
+        end_hr = min(max_hr, cutoff_hour.replace(minute=0, second=0, microsecond=0))
+        if end_hr < min_hr:
+            return []
+
+        completed = set()
+        try:
+            comp_rows = cur.execute("SELECT hour_ts FROM rollup_completed_hours;").fetchall()
+            for r in comp_rows:
+                if r and r[0] is not None:
+                    dt_v = r[0]
+                    if isinstance(dt_v, str):
+                        dt_v = datetime.datetime.fromisoformat(dt_v.replace("Z", "").replace(" ", "T"))
+                    elif hasattr(dt_v, "tzinfo") and dt_v.tzinfo is not None:
+                        dt_v = dt_v.replace(tzinfo=None)
+                    completed.add(dt_v.replace(minute=0, second=0, microsecond=0))
+        except Exception:
+            pass
+
+        # Migration fallback: if tracking table is empty, seed awareness from existing flows_1h_agg hours
+        if not completed:
+            try:
+                h_rows = cur.execute("SELECT DISTINCT date_trunc('hour', timestamp) FROM flows_1h_agg;").fetchall()
+                for r in h_rows:
+                    if r and r[0] is not None:
+                        dt_v = r[0]
+                        if isinstance(dt_v, str):
+                            dt_v = datetime.datetime.fromisoformat(dt_v.replace("Z", "").replace(" ", "T"))
+                        elif hasattr(dt_v, "tzinfo") and dt_v.tzinfo is not None:
+                            dt_v = dt_v.replace(tzinfo=None)
+                        completed.add(dt_v.replace(minute=0, second=0, microsecond=0))
+            except Exception:
+                pass
+
+        missing: List[datetime.datetime] = []
+        cursor_hr = end_hr
+        # Safety cap: at most ~370 days (8880 hours) inspected
+        steps = 0
+        while cursor_hr >= min_hr and steps < 8880:
+            if cursor_hr not in completed:
+                missing.append(cursor_hr)
+            cursor_hr -= datetime.timedelta(hours=1)
+            steps += 1
+        return missing
+
+    def rollup_to_hourly(
+        self,
+        max_hours_per_call: int = 12,
+        max_days_per_call: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """
+        OOM-proof incremental hourly rollup: processes EXACTLY 1 UTC hour per lock slice
+        so even 163 GB+ databases stay well below memory/temp limits and live ingestion never stalls.
+        Step A: refreshes live recent hours (cur_hour, cur_hour-1, cur_hour-2) one hour at a time.
+        Step B: backfills up to max_hours_per_call un-rolled historical hours (newest first).
         """
         if self.read_only:
             return {"status": "SKIPPED"}
         t0 = time.time()
-        days_backfilled = 0
-        remaining_unrolled = 0
-        max_days = max(1, int(max_days_per_call))
+        hours_backfilled = 0
+        remaining_hours = 0
+        if max_days_per_call is not None:
+            max_hours = max(1, int(max_days_per_call) * 24)
+        else:
+            max_hours = max(1, int(max_hours_per_call))
 
         try:
-            # Step A: Refresh live recent hours [now_hour - 2h, now_hour + 1h)
             now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
             cur_hour = now_utc.replace(minute=0, second=0, microsecond=0)
-            live_start = (cur_hour - datetime.timedelta(hours=2)).strftime("%Y-%m-%d %H:%M:%S")
-            live_end = (cur_hour + datetime.timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
-            with self._rwlock.write_lock():
-                cur = self.con.cursor()
-                try:
-                    self._rollup_window_locked(cur, live_start, live_end)
-                finally:
-                    try:
-                        cur.close()
-                    except Exception:
-                        pass
 
-            # Step B: Discover UTC days that have ANY un-rolled hour (newest first) across both 1m rollup tables
-            with self._rwlock.read_lock():
-                cur = self.con.cursor()
-                try:
-                    rows = cur.execute("""
-                        WITH missing_dst AS (
-                            SELECT DISTINCT date_trunc('day', h) AS d FROM (
-                                SELECT DISTINCT date_trunc('hour', timestamp) AS h FROM flows_1m_agg
-                                EXCEPT
-                                SELECT DISTINCT date_trunc('hour', timestamp) AS h FROM flows_1h_agg
-                            )
-                        ),
-                        missing_src AS (
-                            SELECT DISTINCT date_trunc('day', h) AS d FROM (
-                                SELECT DISTINCT date_trunc('hour', timestamp) AS h FROM src_prefix_1m_agg
-                                EXCEPT
-                                SELECT DISTINCT date_trunc('hour', timestamp) AS h FROM src_prefix_1h_agg
-                            )
-                        )
-                        SELECT d FROM (
-                            SELECT d FROM missing_dst
-                            UNION
-                            SELECT d FROM missing_src
-                        )
-                        WHERE d IS NOT NULL
-                        ORDER BY d DESC;
-                    """).fetchall()
-                    missing_days = [r[0] for r in rows if r and r[0] is not None]
-                finally:
-                    try:
-                        cur.close()
-                    except Exception:
-                        pass
-
-            target_days = missing_days[:max_days]
-            remaining_unrolled = max(0, len(missing_days) - len(target_days))
-
-            for day_dt in target_days:
-                if isinstance(day_dt, str):
-                    day_dt = datetime.datetime.fromisoformat(day_dt.replace("Z", "").replace(" ", "T"))
-                day_start = day_dt.replace(hour=0, minute=0, second=0, microsecond=0)
-                day_end = day_start + datetime.timedelta(days=1)
-                s_str = day_start.strftime("%Y-%m-%d %H:%M:%S")
-                e_str = day_end.strftime("%Y-%m-%d %H:%M:%S")
+            # Step A: Refresh live recent hours ONE HOUR AT A TIME
+            for h_off in (0, 1, 2):
+                hr = cur_hour - datetime.timedelta(hours=h_off)
+                hr_end = hr + datetime.timedelta(hours=1)
+                s_str = hr.strftime("%Y-%m-%d %H:%M:%S")
+                e_str = hr_end.strftime("%Y-%m-%d %H:%M:%S")
                 with self._rwlock.write_lock():
                     cur = self.con.cursor()
                     try:
                         self._rollup_window_locked(cur, s_str, e_str)
-                        days_backfilled += 1
+                        if h_off == 2:
+                            cur.execute(
+                                f"INSERT OR IGNORE INTO rollup_completed_hours (hour_ts) VALUES (TIMESTAMP '{s_str}');"
+                            )
                     finally:
                         try:
                             cur.close()
                         except Exception:
                             pass
 
-            if days_backfilled > 0:
+            # Step B: Zero-scan discovery of un-rolled UTC hours (newest first)
+            cutoff_hour = cur_hour - datetime.timedelta(hours=2)
+            with self._rwlock.read_lock():
+                cur = self.con.cursor()
+                try:
+                    missing_hours = self._get_unrolled_hours_locked(cur, cutoff_hour=cutoff_hour)
+                finally:
+                    try:
+                        cur.close()
+                    except Exception:
+                        pass
+
+            target_hours = missing_hours[:max_hours]
+            remaining_hours = max(0, len(missing_hours) - len(target_hours))
+
+            for hr_dt in target_hours:
+                hr_start = hr_dt.replace(minute=0, second=0, microsecond=0)
+                hr_end = hr_start + datetime.timedelta(hours=1)
+                s_str = hr_start.strftime("%Y-%m-%d %H:%M:%S")
+                e_str = hr_end.strftime("%Y-%m-%d %H:%M:%S")
+                with self._rwlock.write_lock():
+                    cur = self.con.cursor()
+                    try:
+                        self._rollup_window_locked(cur, s_str, e_str)
+                        cur.execute(
+                            f"INSERT OR IGNORE INTO rollup_completed_hours (hour_ts) VALUES (TIMESTAMP '{s_str}');"
+                        )
+                        hours_backfilled += 1
+                    finally:
+                        try:
+                            cur.close()
+                        except Exception:
+                            pass
+
+            if hours_backfilled > 0:
                 with self._rwlock.write_lock():
                     cur = self.con.cursor()
                     try:
@@ -862,8 +948,10 @@ class DuckDBStorageEngine(BaseStorageEngine):
 
             return {
                 "status": "OK",
-                "days_backfilled": days_backfilled,
-                "remaining_unrolled_days": remaining_unrolled,
+                "hours_backfilled": hours_backfilled,
+                "days_backfilled": round(hours_backfilled / 24.0, 2),
+                "remaining_unrolled_hours": remaining_hours,
+                "remaining_unrolled_days": round(remaining_hours / 24.0, 2),
                 "elapsed_sec": round(time.time() - t0, 2),
             }
         except Exception as e:
@@ -871,13 +959,15 @@ class DuckDBStorageEngine(BaseStorageEngine):
             return {
                 "status": "ERROR",
                 "error": str(e),
-                "days_backfilled": days_backfilled,
-                "remaining_unrolled_days": remaining_unrolled,
+                "hours_backfilled": hours_backfilled,
+                "days_backfilled": round(hours_backfilled / 24.0, 2),
+                "remaining_unrolled_hours": -1,
+                "remaining_unrolled_days": -1,
                 "elapsed_sec": round(time.time() - t0, 2),
             }
 
     def get_retention_stats(self) -> Dict[str, Any]:
-        """Returns live row counts, oldest/newest UTC timestamps, unrolled days, and DB size MB."""
+        """Returns live row counts, oldest/newest UTC timestamps, unrolled hours/days, and DB size MB."""
         def _fmt_ts(val: Any) -> Optional[str]:
             if val is None:
                 return None
@@ -887,7 +977,7 @@ class DuckDBStorageEngine(BaseStorageEngine):
 
         tables = ("raw_flows", "flows_1m_agg", "flows_1h_agg", "src_prefix_1m_agg", "src_prefix_1h_agg")
         stats: Dict[str, Any] = {}
-        unrolled_days = 0
+        unrolled_hours = 0
         with self._rwlock.read_lock():
             cur = self.con.cursor()
             try:
@@ -915,30 +1005,11 @@ class DuckDBStorageEngine(BaseStorageEngine):
                         stats[tbl] = {"rows": 0, "oldest": None, "newest": None, "span_days": 0.0, "error": str(e)}
 
                 try:
-                    u_row = cur.execute("""
-                        WITH missing_dst AS (
-                            SELECT DISTINCT date_trunc('day', h) AS d FROM (
-                                SELECT DISTINCT date_trunc('hour', timestamp) AS h FROM flows_1m_agg
-                                EXCEPT
-                                SELECT DISTINCT date_trunc('hour', timestamp) AS h FROM flows_1h_agg
-                            )
-                        ),
-                        missing_src AS (
-                            SELECT DISTINCT date_trunc('day', h) AS d FROM (
-                                SELECT DISTINCT date_trunc('hour', timestamp) AS h FROM src_prefix_1m_agg
-                                EXCEPT
-                                SELECT DISTINCT date_trunc('hour', timestamp) AS h FROM src_prefix_1h_agg
-                            )
-                        )
-                        SELECT COUNT(*) FROM (
-                            SELECT d FROM missing_dst
-                            UNION
-                            SELECT d FROM missing_src
-                        ) WHERE d IS NOT NULL;
-                    """).fetchone()
-                    unrolled_days = int(u_row[0] or 0) if u_row else 0
+                    now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+                    cutoff_hour = now_utc.replace(minute=0, second=0, microsecond=0) - datetime.timedelta(hours=2)
+                    unrolled_hours = len(self._get_unrolled_hours_locked(cur, cutoff_hour=cutoff_hour))
                 except Exception:
-                    unrolled_days = 0
+                    unrolled_hours = 0
             finally:
                 try:
                     cur.close()
@@ -954,7 +1025,8 @@ class DuckDBStorageEngine(BaseStorageEngine):
 
         return {
             "tables": stats,
-            "unrolled_days": unrolled_days,
+            "unrolled_hours": unrolled_hours,
+            "unrolled_days": round(unrolled_hours / 24.0, 1),
             "db_size_mb": db_size_mb,
         }
 
@@ -965,10 +1037,10 @@ class DuckDBStorageEngine(BaseStorageEngine):
         agg_retention_days: int = 90,
     ) -> Dict[str, Any]:
         """
-        3-tier safe retention pruning:
+        3-tier safe & OOM-proof retention pruning:
         - raw_flows trimmed beyond raw_retention_hours.
-        - flows_1m_agg / src_prefix_1m_agg trimmed beyond agg_1m_retention_days ONLY for UTC days
-          already safely rolled up in flows_1h_agg / src_prefix_1h_agg (zero data loss!).
+        - flows_1m_agg / src_prefix_1m_agg trimmed beyond agg_1m_retention_days ONLY for hours recorded
+          in rollup_completed_hours (zero data loss!), in chunks of up to 48 oldest hours per call.
         - All rollup tables hard-trimmed beyond agg_retention_days.
         """
         if self.read_only:
@@ -981,49 +1053,54 @@ class DuckDBStorageEngine(BaseStorageEngine):
             cur = self.con.cursor()
             try:
                 pruned = False
+                pruned_1m_hours = 0
 
                 has_old_raw = bool(cur.execute(f"SELECT 1 FROM raw_flows WHERE timestamp < TIMESTAMP '{raw_cutoff}' LIMIT 1;").fetchone())
                 if has_old_raw:
                     cur.execute(f"DELETE FROM raw_flows WHERE timestamp < TIMESTAMP '{raw_cutoff}';")
                     pruned = True
 
-                # Safely prune 1m dst rollup only for days already present in flows_1h_agg
-                has_safe_1m = bool(cur.execute(f"""
-                    SELECT 1 FROM flows_1m_agg
-                    WHERE timestamp < TIMESTAMP '{agg_1m_cutoff}'
-                      AND date_trunc('day', timestamp) IN (
-                          SELECT DISTINCT date_trunc('day', timestamp) FROM flows_1h_agg
-                      )
-                    LIMIT 1;
-                """).fetchone())
-                if has_safe_1m:
-                    cur.execute(f"""
-                        DELETE FROM flows_1m_agg
-                        WHERE timestamp < TIMESTAMP '{agg_1m_cutoff}'
-                          AND date_trunc('day', timestamp) IN (
-                              SELECT DISTINCT date_trunc('day', timestamp) FROM flows_1h_agg
-                          );
-                    """)
-                    pruned = True
+                # Safely prune 1m tables in chunks of up to 48 oldest un-pruned completed hours (prevents multi-GB DELETE OOM)
+                comp_rows = cur.execute(f"""
+                    SELECT hour_ts FROM rollup_completed_hours
+                    WHERE hour_ts < TIMESTAMP '{agg_1m_cutoff}'
+                      AND COALESCE(pruned, FALSE) = FALSE
+                    ORDER BY hour_ts ASC
+                    LIMIT 48;
+                """).fetchall()
+                eligible_hours = []
+                for r in comp_rows:
+                    if r and r[0] is not None:
+                        h = r[0]
+                        if isinstance(h, str):
+                            h = datetime.datetime.fromisoformat(h.replace("Z", "").replace(" ", "T"))
+                        elif hasattr(h, "tzinfo") and h.tzinfo is not None:
+                            h = h.replace(tzinfo=None)
+                        eligible_hours.append(h.replace(minute=0, second=0, microsecond=0))
 
-                # Safely prune 1m src rollup only for days already present in src_prefix_1h_agg
-                has_safe_src_1m = bool(cur.execute(f"""
-                    SELECT 1 FROM src_prefix_1m_agg
-                    WHERE timestamp < TIMESTAMP '{agg_1m_cutoff}'
-                      AND date_trunc('day', timestamp) IN (
-                          SELECT DISTINCT date_trunc('day', timestamp) FROM src_prefix_1h_agg
-                      )
-                    LIMIT 1;
-                """).fetchone())
-                if has_safe_src_1m:
-                    cur.execute(f"""
-                        DELETE FROM src_prefix_1m_agg
-                        WHERE timestamp < TIMESTAMP '{agg_1m_cutoff}'
-                          AND date_trunc('day', timestamp) IN (
-                              SELECT DISTINCT date_trunc('day', timestamp) FROM src_prefix_1h_agg
-                          );
-                    """)
-                    pruned = True
+                if eligible_hours:
+                    h_min = min(eligible_hours).strftime("%Y-%m-%d %H:%M:%S")
+                    h_max_end = (max(eligible_hours) + datetime.timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+                    hr_literals = ", ".join(f"TIMESTAMP '{h.strftime('%Y-%m-%d %H:%M:%S')}'" for h in eligible_hours)
+                    for tbl in ("flows_1m_agg", "src_prefix_1m_agg"):
+                        try:
+                            has_rows = bool(cur.execute(f"""
+                                SELECT 1 FROM {tbl}
+                                WHERE timestamp >= TIMESTAMP '{h_min}' AND timestamp < TIMESTAMP '{h_max_end}'
+                                  AND date_trunc('hour', timestamp) IN ({hr_literals})
+                                LIMIT 1;
+                            """).fetchone())
+                            if has_rows:
+                                cur.execute(f"""
+                                    DELETE FROM {tbl}
+                                    WHERE timestamp >= TIMESTAMP '{h_min}' AND timestamp < TIMESTAMP '{h_max_end}'
+                                      AND date_trunc('hour', timestamp) IN ({hr_literals});
+                                """)
+                                pruned = True
+                        except Exception:
+                            pass
+                    cur.execute(f"UPDATE rollup_completed_hours SET pruned = TRUE WHERE hour_ts IN ({hr_literals});")
+                    pruned_1m_hours = len(eligible_hours)
 
                 # Hard retention ceiling across all rollup tiers (agg_retention_days)
                 for tbl in ("flows_1m_agg", "src_prefix_1m_agg", "flows_1h_agg", "src_prefix_1h_agg"):
@@ -1034,6 +1111,10 @@ class DuckDBStorageEngine(BaseStorageEngine):
                             pruned = True
                     except Exception:
                         pass
+                try:
+                    cur.execute(f"DELETE FROM rollup_completed_hours WHERE hour_ts < TIMESTAMP '{agg_cutoff}';")
+                except Exception:
+                    pass
 
                 if pruned:
                     cur.execute("CHECKPOINT;")
@@ -1042,6 +1123,7 @@ class DuckDBStorageEngine(BaseStorageEngine):
                     "raw_cutoff": raw_cutoff,
                     "agg_1m_cutoff": agg_1m_cutoff,
                     "agg_cutoff": agg_cutoff,
+                    "pruned_1m_hours_checked": pruned_1m_hours,
                     "pruned": pruned,
                 }
             except Exception as e:
@@ -1068,6 +1150,7 @@ class DuckDBStorageEngine(BaseStorageEngine):
                 try:
                     cur.execute("DELETE FROM flows_1h_agg;")
                     cur.execute("DELETE FROM src_prefix_1h_agg;")
+                    cur.execute("DELETE FROM rollup_completed_hours;")
                 except Exception:
                     pass
                 cur.execute("DELETE FROM flows_5m_rollup;")

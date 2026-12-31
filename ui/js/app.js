@@ -4740,13 +4740,14 @@ async function loadRetentionStatus() {
     const p = data.policy || {};
     const s = data.stats || {};
     const t = s.tables || {};
+    const unrolledHours = Number(s.unrolled_hours || 0);
     const unrolled = Number(s.unrolled_days || 0);
     const dbGb = (Number(s.db_size_mb || 0) / 1024).toFixed(2);
     const h1 = t.flows_1h_agg || {};
     const m1 = t.flows_1m_agg || {};
     const hSpan = Number(h1.span_days || 0).toFixed(1);
     const mSpan = Number(m1.span_days || 0).toFixed(1);
-    const syncTxt = unrolled > 0 ? `<span class="text-amber-300">Rollup syncing: ${unrolled}d pending</span>` : `<span class="text-emerald-400">1h Rollup synced</span>`;
+    const syncTxt = unrolledHours > 0 ? `<span class="text-amber-300">Rollup syncing: ${unrolledHours}h (${unrolled.toFixed(1)}d) pending</span>` : `<span class="text-emerald-400">1h Rollup synced</span>`;
 
     const banner = document.getElementById('pat-retention-banner');
     if (banner) {
@@ -4785,7 +4786,13 @@ async function triggerManualHourlyRollup() {
       return;
     }
     const r = data.rollup || {};
-    showToast(`Hourly rollup finished: ${r.days_backfilled || 0}d backfilled, ${r.remaining_unrolled_days || 0}d remaining (${r.elapsed_sec || 0}s)`, 'success');
+    if (r.status && r.status !== 'OK') {
+      showToast(`Hourly rollup error: ${r.error || r.status}`, 'error');
+    } else {
+      const doneTxt = r.hours_backfilled !== undefined ? `${r.hours_backfilled}h` : `${r.days_backfilled || 0}d`;
+      const remTxt = r.remaining_unrolled_hours !== undefined ? `${r.remaining_unrolled_hours}h (${r.remaining_unrolled_days || 0}d)` : `${r.remaining_unrolled_days || 0}d`;
+      showToast(`Hourly rollup finished: ${doneTxt} backfilled, ${remTxt} remaining (${r.elapsed_sec || 0}s)`, 'success');
+    }
     loadRetentionStatus();
   } catch (e) {
     showToast('Hourly rollup request failed', 'error');

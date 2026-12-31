@@ -222,34 +222,41 @@ async def retention_worker():
             await asyncio.sleep(1800)
 
 async def hourly_rollup_worker():
-    """Incrementally backfills historical 1m rollups into 1h rollups and refreshes recent hours every 10m."""
+    """Incrementally backfills historical 1m rollups into 1h rollups (1 hour per slice) and refreshes recent hours every 10m."""
     await asyncio.sleep(20)
     backfill_done = False
     while True:
         try:
             if hasattr(storage, "rollup_to_hourly"):
                 loop = asyncio.get_running_loop()
-                res = await loop.run_in_executor(_ingest_executor, storage.rollup_to_hourly, 2)
-                rem = int(res.get("remaining_unrolled_days") or 0) if isinstance(res, dict) else 0
-                if res and res.get("days_backfilled", 0) > 0:
+                res = await loop.run_in_executor(_ingest_executor, storage.rollup_to_hourly, 12)
+                if not isinstance(res, dict) or res.get("status") != "OK":
+                    err_txt = res.get("error") if isinstance(res, dict) else "unknown error"
+                    logger.warning(f"Hourly rollup batch failed (will retry in 60s): {err_txt}")
+                    await asyncio.sleep(60)
+                    continue
+                hrs_done = int(res.get("hours_backfilled") or 0)
+                rem_h = int(res.get("remaining_unrolled_hours") or 0)
+                rem_d = float(res.get("remaining_unrolled_days") or 0.0)
+                if hrs_done > 0:
                     logger.info(
-                        f"Hourly rollup complete: backfilled={res.get('days_backfilled')}d, "
-                        f"remaining={rem}d, elapsed={res.get('elapsed_sec')}s"
+                        f"Hourly rollup progress: backfilled={hrs_done}h, "
+                        f"remaining={rem_h}h (~{rem_d}d), elapsed={res.get('elapsed_sec')}s"
                     )
                     _ttl_clear()
-                if rem > 0 and res.get("status") == "OK":
+                if rem_h > 0:
                     backfill_done = False
-                    await asyncio.sleep(5)
+                    await asyncio.sleep(3)
                     continue
-                if not backfill_done and rem == 0:
+                if not backfill_done and rem_h == 0:
                     backfill_done = True
-                    logger.info("Hourly rollup backfill caught up with all historical days.")
+                    logger.info("Hourly rollup backfill caught up with all historical hours.")
             await asyncio.sleep(600)
         except asyncio.CancelledError:
             break
         except Exception as e:
-            logger.debug(f"Hourly rollup worker error: {e}")
-            await asyncio.sleep(600)
+            logger.warning(f"Hourly rollup worker error: {e}")
+            await asyncio.sleep(60)
 
 async def flowspec_detection_worker():
     """Continuously scans for DDoS attacks, enforces FlowSpec TTL withdrawals, and triggers policy actions."""
@@ -700,11 +707,11 @@ def get_retention_status():
 
 @app.post("/api/v1/system/run-rollup")
 async def trigger_hourly_rollup():
-    """Admin-only: immediately runs up to 5 days of incremental 1m -> 1h rollup backfill."""
+    """Admin-only: immediately runs up to 24 hours of OOM-proof 1h-at-a-time rollup backfill."""
     if not hasattr(storage, "rollup_to_hourly"):
         return JSONResponse(status_code=400, content={"error": "Storage engine does not support hourly rollups"})
     loop = asyncio.get_running_loop()
-    result = await loop.run_in_executor(_ingest_executor, storage.rollup_to_hourly, 5)
+    result = await loop.run_in_executor(_ingest_executor, storage.rollup_to_hourly, 24)
     _ttl_clear()
     stats = storage.get_retention_stats() if hasattr(storage, "get_retention_stats") else {}
     return {

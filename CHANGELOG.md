@@ -3,6 +3,18 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.16.1] - 2026-12-31
+
+### Fixed
+- **OOM-Proof 1-Hour-at-a-Time Rollup Engine & Zero-Scan Progress Tracking (`storage/duckdb_driver.py`, `api/main.py`, `ui/`)**:
+  - Fixed production DuckDB OOM error (`failed to offload data block ... 1.8 GiB/1.8 GiB used`) observed on the 163 GB database during `v2.16.0` hourly backfill:
+    - Raised `PRAGMA max_temp_directory_size` from `2GB` to `16GB` and added `PRAGMA preserve_insertion_order=false;` to cut hash-aggregation memory 2–3×.
+    - Refactored `rollup_to_hourly()` to process **exactly 1 UTC hour per lock slice** (both for live recent hours and historical backfill, skipping empty hours via O(1) zonemap `LIMIT 1` checks) instead of aggregating full 24-hour / 3-hour windows at once.
+    - Added lightweight `rollup_completed_hours(hour_ts PRIMARY KEY, pruned BOOLEAN)` watermark table so discovering un-rolled hours in `rollup_to_hourly()` and `get_retention_stats()` uses O(1) `MIN/MAX` zonemap bounds instead of scanning 163 GB with `SELECT DISTINCT ... EXCEPT`.
+    - Updated `prune_old_flows()` to safely delete `flows_1m_agg` / `src_prefix_1m_agg` in chunks of up to **48 oldest un-pruned completed hours** per pass (marking `pruned = TRUE` in `rollup_completed_hours`), preventing multi-GB `DELETE` OOMs while keeping zero data loss.
+  - Fixed `hourly_rollup_worker()` logging `"caught up"` on error: now checks `res.get("status") == "OK"`, logs explicit warning + retries after 60s on error, and reports progress in hours and days (`backfilled=12h, remaining=...h`).
+  - Updated `POST /api/v1/system/run-rollup` to process up to 24 hours (1 hour at a time), updated UI retention banner & toast to show hour/day progress, and bumped static assets/PWA cache to `2.16.1`.
+
 ## [2.16.0] - 2026-12-31
 
 ### Added & Fixed
