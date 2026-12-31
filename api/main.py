@@ -37,6 +37,7 @@ from auth import (
     build_user_scope_sql,
     clamp_minutes_for_user,
     device_allowed_by_scope,
+    interface_allowed_by_scope,
     tab_allowed_for_user,
 )
 from reports import ReportManager, ReportScheduler, notifier
@@ -1350,32 +1351,70 @@ def get_device_details(device_id: str, request: Request):
     }
 
 @app.get("/api/v1/raw-flows")
-def get_raw_flows(request: Request, limit: int = 50, src_ip: str = None, dst_ip: str = None, protocol: int = None, dscp: int = None, ip_version: str = None, start_time: str = None, end_time: str = None):
+def get_raw_flows(
+    request: Request,
+    limit: int = 50,
+    src_ip: str = None,
+    dst_ip: str = None,
+    any_ip: str = None,
+    device_id: str = None,
+    device_name: str = None,
+    interface: str = None,
+    src_as: str = None,
+    dst_as: str = None,
+    protocol: str = None,
+    dscp: str = None,
+    port: str = None,
+    ip_version: str = None,
+    logic: str = "AND",
+    minutes: int = None,
+    start_time: str = None,
+    end_time: str = None,
+):
+    from analytics.filter_builder import compile_multi_field_clauses, sql_escape
     user, scope, _ = _user_scope_ctx(request)
-    conditions = ["1=1"]
+    eff_limit = max(1, min(500, int(limit or 50)))
+    time_clauses = []
     if start_time:
-        conditions.append(f"timestamp >= CAST('{start_time}' AS TIMESTAMP)")
+        time_clauses.append(f"timestamp >= CAST('{sql_escape(start_time)}' AS TIMESTAMP)")
     if end_time:
-        conditions.append(f"timestamp <= CAST('{end_time}' AS TIMESTAMP)")
-    if src_ip:
-        conditions.append(f"src_ip LIKE '{src_ip}%'")
-    if dst_ip:
-        conditions.append(f"dst_ip LIKE '{dst_ip}%'")
-    if protocol is not None:
-        conditions.append(f"protocol = {protocol}")
-    if dscp is not None:
-        conditions.append(f"dscp = {dscp}")
-    if str(ip_version or "").strip() == "6":
-        conditions.append("(strpos(src_ip, ':') > 0 OR strpos(dst_ip, ':') > 0)")
-    elif str(ip_version or "").strip() == "4":
-        conditions.append("(strpos(src_ip, ':') = 0 AND strpos(dst_ip, ':') = 0)")
+        time_clauses.append(f"timestamp <= CAST('{sql_escape(end_time)}' AS TIMESTAMP)")
+    if minutes is not None and not start_time and not end_time:
+        from analytics.time_utils import utc_cutoff_sql
+        eff_min = clamp_minutes_for_user(user, int(minutes or 60))
+        time_clauses.append(f"timestamp >= {utc_cutoff_sql(minutes=eff_min)}")
+
+    attr_clauses = []
+    for field_name, val in (
+        ("src_ip", src_ip),
+        ("dst_ip", dst_ip),
+        ("any_ip", any_ip),
+        ("device_id", device_id),
+        ("device_name", device_name),
+        ("interface", interface),
+        ("src_as", src_as),
+        ("dst_as", dst_as),
+        ("protocol", protocol),
+        ("dscp", dscp),
+        ("port", port),
+        ("ip_version", ip_version),
+    ):
+        if val not in (None, ""):
+            attr_clauses.extend(compile_multi_field_clauses(field_name, val, use_agg=False, snmp_cache=snmp_cache))
+
+    joiner = " OR " if str(logic or "AND").strip().upper() == "OR" else " AND "
+    conditions = ["1=1"] + time_clauses
+    if attr_clauses:
+        conditions.append("(" + joiner.join(attr_clauses) + ")")
+
+    # SECURITY INVARIANT: RBAC scope always outer-ANDed
     scope_sql = build_user_scope_sql(scope, use_agg=False)
     if scope_sql:
         conditions.append(scope_sql)
 
     where_sql = " AND ".join(conditions)
     sql = f"""
-    SELECT 
+    SELECT
         timestamp, device_name, vendor, site,
         in_if_name, out_if_name,
         src_ip, src_country, src_as_name,
@@ -1386,13 +1425,51 @@ def get_raw_flows(request: Request, limit: int = 50, src_ip: str = None, dst_ip:
     FROM raw_flows
     WHERE {where_sql}
     ORDER BY timestamp DESC
-    LIMIT {limit};
+    LIMIT {eff_limit};
     """
     rows = storage.query(sql)
     for r in rows:
         if "timestamp" in r and hasattr(r["timestamp"], "isoformat"):
             r["timestamp"] = r["timestamp"].isoformat()
     return rows
+
+@app.post("/api/v1/raw-flows/query")
+async def query_raw_flows_advanced(request: Request):
+    """Advanced multi-value & nested AND/OR/NOT boolean query endpoint for Raw Flow Explorer."""
+    user, scope, _ = _user_scope_ctx(request)
+    req = await request.json()
+    criteria = dict(req or {})
+    criteria.pop("_user_scope", None)
+    eff_limit = max(1, min(500, int(criteria.pop("limit", 100) or 100)))
+    raw_min = int(criteria.pop("minutes", criteria.pop("time_window_minutes", 60)) or 60)
+    eff_min = clamp_minutes_for_user(user, raw_min)
+    if scope:
+        criteria["_user_scope"] = scope
+
+    def _run():
+        where_sql = pattern_engine.build_where_clause(criteria, minutes=eff_min, use_agg=False)
+        sql = f"""
+        SELECT
+            timestamp, device_name, vendor, site,
+            in_if_name, out_if_name,
+            src_ip, src_country, src_as_name,
+            dst_ip, dst_country, dst_as_name,
+            protocol, src_port, dst_port,
+            application, dscp_name, flow_direction,
+            packets, bytes
+        FROM raw_flows
+        WHERE {where_sql}
+        ORDER BY timestamp DESC
+        LIMIT {eff_limit};
+        """
+        rows = storage.query(sql)
+        for r in rows:
+            if "timestamp" in r and hasattr(r["timestamp"], "isoformat"):
+                r["timestamp"] = r["timestamp"].isoformat()
+        return rows
+
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, _run)
 
 # ================= MULTI-CONDITION PATTERN ENGINE =================
 
@@ -1546,6 +1623,28 @@ def get_pattern_filter_options(request: Request):
 
     ifaces = sorted(list({m.get("name") for m in snmp_cache.interfaces.values() if m.get("name")}))[:60]
 
+    interface_details = []
+    for meta in snmp_cache.interfaces.values():
+        if_name = str(meta.get("name") or "").strip()
+        if not if_name:
+            continue
+        dev_id = meta.get("device_id") or snmp_cache.device_by_ip.get(meta.get("device_ip", ""), {}).get("device_id") or ""
+        dev_obj = snmp_cache.devices.get(dev_id, {})
+        if scope:
+            if not device_allowed_by_scope(dev_obj or {"device_id": dev_id, "ip": meta.get("device_ip", "")}, scope):
+                continue
+            if not interface_allowed_by_scope(meta, scope):
+                continue
+        interface_details.append({
+            "device_id": dev_id,
+            "device_name": dev_obj.get("hostname") or dev_obj.get("ip") or dev_id,
+            "if_index": int(meta.get("if_index") or 0),
+            "if_name": if_name,
+            "if_alias": str(meta.get("alias") or "").strip(),
+        })
+    interface_details.sort(key=lambda x: (x["device_name"].lower(), x["if_name"].lower()))
+    interface_details = interface_details[:300]
+
     cutoff = utc_cutoff_sql(minutes=60)
     asns_res = storage.query(f"SELECT DISTINCT dst_as, dst_as_name FROM raw_flows WHERE timestamp >= {cutoff} AND dst_as != 0 LIMIT 30;")
     countries_res = storage.query(f"SELECT DISTINCT dst_country FROM raw_flows WHERE timestamp >= {cutoff} AND dst_country NOT IN ('UN', 'UNKNOWN') LIMIT 30;")
@@ -1561,6 +1660,7 @@ def get_pattern_filter_options(request: Request):
         "asns": [{"as": r["dst_as"], "name": r["dst_as_name"]} for r in asns_res],
         "devices": devs_res,
         "interfaces": ifaces,
+        "interface_details": interface_details,
         "countries": [r["dst_country"] for r in countries_res],
         "applications": [r["application"] for r in apps_res],
         "upstream_providers": sorted(list(set(u["provider_name"] for u in upstream_manager.get_all()))),

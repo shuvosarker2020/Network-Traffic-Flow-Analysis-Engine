@@ -3,6 +3,19 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.14.0] - 2026-12-31
+
+### Added
+- **Multi-Source/Dest IP, Multi-Prefix, Multi-Device, Multi-Interface & Nested Boolean Logic Filter Engine (`analytics/filter_builder.py`, `analytics/pattern_engine.py`, `api/main.py`)**:
+  - Added `analytics/filter_builder.py` compiling comma/semicolon/newline-separated multi-value inputs (with `!` negation exclusions) and nested **`AND` / `OR` / `NOT` boolean `filter_groups`** into safe, dual-stack IPv4 + IPv6 DuckDB SQL (`in`, `not_in`, `contains`, `not_contains`).
+  - Supports multi-value filtering across **Source IP(s)**, **Destination IP(s)**, **Any IP (Src/Dst)**, **Source/Dest CIDR Prefixes** (IPv4 & IPv6), **Devices** (hostname/ID/IP), **Interfaces** (name, SNMP `ifAlias`, `ifIndex-N`, or `device_id:if_index`), **ASNs** (numeric, `AS`-prefixed, or name), **Countries**, **Protocols**, **Ports/Ranges**, **Applications**, **DSCP**, **Upstream Providers**, **Services**, and **Sites**.
+  - Enforced strict security invariant: RBAC `build_user_scope_sql()` is **always** outer-`AND`ed after all custom `OR` / `NOT` logic groups so scoped users cannot bypass restrictions.
+  - Added `POST /api/v1/raw-flows/query`, upgraded `GET /api/v1/raw-flows` for multi-value + `logic=AND|OR` filtering (clamped `1..500`), and added RBAC-filtered `interface_details` to `GET /api/v1/pattern/options`.
+- **Traffic Pattern Studio & Raw Flow Explorer UI (`ui/index.html`, `ui/js/app.js`, `ui/sw.js`)**:
+  - Added dedicated **Source IP(s)** & **Destination IP(s)** inputs, searchable **Multi-Device** and **Multi-Interface** checkbox popovers (auto-filtered by selected devices), and collapsible **Advanced Multi-Logic Filter Builder (`AND` / `OR` / `NOT`)** with quick presets (`Multi-Prefix OR`, `Multi-Device + Interface`, `Src ↔ Dst IP`, `Exclude Prefix`) and live SQL expression preview.
+  - Fixed `executePatternQuery()` to pass multi-value ASN strings (removing `parseInt()` truncation), updated drilldown chips, and upgraded **Raw Flow Explorer** to use `POST /api/v1/raw-flows/query` with multi-value IPs/devices/interfaces, `AND`/`OR` combiner, `ICMPv6`, time/limit controls, and an **Interface** column.
+  - Bumped static assets to `?v=2.14.0` and PWA cache to `aegisflow-pwa-v2.14.0`.
+
 ## [2.13.0] - 2026-12-30
 
 ### Added

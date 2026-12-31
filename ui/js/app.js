@@ -1411,39 +1411,65 @@ function getVendorBadgeClass(vendor) {
 }
 
 async function queryRawFlows() {
-  const src = document.getElementById('filter-src-ip').value;
-  const dst = document.getElementById('filter-dst-ip').value;
-  const proto = document.getElementById('filter-proto').value;
-  const dscp = document.getElementById('filter-dscp').value;
+  const src = document.getElementById('filter-src-ip')?.value.trim() || '';
+  const dst = document.getElementById('filter-dst-ip')?.value.trim() || '';
+  const devices = document.getElementById('filter-devices')?.value.trim() || '';
+  const interfaces = document.getElementById('filter-interfaces')?.value.trim() || '';
+  const logic = document.getElementById('filter-logic')?.value || 'AND';
+  const proto = document.getElementById('filter-proto')?.value || '';
+  const dscp = document.getElementById('filter-dscp')?.value || '';
+  const minutes = parseInt(document.getElementById('filter-minutes')?.value || '60', 10);
+  const limit = parseInt(document.getElementById('filter-limit')?.value || '50', 10);
 
-  const params = new URLSearchParams();
-  params.set('limit', '50');
-  if (src) params.set('src_ip', src);
-  if (dst) params.set('dst_ip', dst);
-  if (proto) params.set('protocol', proto);
-  if (dscp) params.set('dscp', dscp);
+  const payload = { minutes, limit, root_logic: logic };
+  if (logic === 'OR') {
+    const conds = [];
+    if (src) conds.push({ field: 'src_ip', op: 'in', values: src });
+    if (dst) conds.push({ field: 'dst_ip', op: 'in', values: dst });
+    if (devices) conds.push({ field: 'device_name', op: 'in', values: devices });
+    if (interfaces) conds.push({ field: 'interface', op: 'in', values: interfaces });
+    if (conds.length) payload.filter_groups = [{ logic: 'OR', negate: false, conditions: conds }];
+    if (proto) payload.protocol = proto;
+    if (dscp !== '') payload.dscp = dscp;
+  } else {
+    if (src) payload.src_ip = src;
+    if (dst) payload.dst_ip = dst;
+    if (devices) payload.device_name = devices;
+    if (interfaces) payload.interface = interfaces;
+    if (proto) payload.protocol = proto;
+    if (dscp !== '') payload.dscp = dscp;
+  }
 
   try {
-    const res = await fetch(`/api/v1/raw-flows?${params.toString()}`);
+    const res = await fetch('/api/v1/raw-flows/query', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
     const flows = await res.json();
+    if (!res.ok) {
+      showToast(flows.error || 'Raw flow query failed', 'error');
+      return;
+    }
 
     const tbody = document.getElementById('table-raw-flows');
-    tbody.innerHTML = flows.map(f => `
+    tbody.innerHTML = (Array.isArray(flows) ? flows : []).map(f => `
       <tr class="hover:bg-slate-800/40">
         <td class="py-2 text-slate-400">${f.timestamp ? f.timestamp.split('T')[1].slice(0, 8) : '--'}</td>
-        <td class="py-2 text-slate-300">${f.device_name}</td>
-        <td class="py-2 text-cyan-400 font-semibold">${f.src_ip}</td>
-        <td class="py-2 text-slate-400">${f.src_as_name || 'AS'}</td>
-        <td class="py-2 text-blue-400 font-semibold">${f.dst_ip}</td>
-        <td class="py-2 text-slate-400">${f.dst_as_name || 'AS'}</td>
+        <td class="py-2 text-slate-300">${_fsEsc(f.device_name || '')}</td>
+        <td class="py-2 text-cyan-300/90">${_fsEsc(f.in_if_name || f.out_if_name || '--')}</td>
+        <td class="py-2 text-cyan-400 font-semibold">${_fsEsc(f.src_ip || '')}</td>
+        <td class="py-2 text-slate-400">${_fsEsc(f.src_as_name || 'AS')}</td>
+        <td class="py-2 text-blue-400 font-semibold">${_fsEsc(f.dst_ip || '')}</td>
+        <td class="py-2 text-slate-400">${_fsEsc(f.dst_as_name || 'AS')}</td>
         <td class="py-2 text-slate-300">${f.protocol === 6 ? 'TCP' : (f.protocol === 17 ? 'UDP' : (f.protocol === 58 ? 'ICMPv6' : (f.protocol === 1 ? 'ICMP' : `P/${f.protocol}`)))}</td>
         <td class="py-2 text-slate-400">${f.dst_port}</td>
-        <td class="py-2 text-slate-200"><span class="px-1.5 py-0.5 rounded bg-slate-800 text-[10px]">${f.application}</span></td>
-        <td class="py-2 text-slate-400">${f.dscp_name}</td>
+        <td class="py-2 text-slate-200"><span class="px-1.5 py-0.5 rounded bg-slate-800 text-[10px]">${_fsEsc(f.application || '')}</span></td>
+        <td class="py-2 text-slate-400">${_fsEsc(f.dscp_name || '')}</td>
         <td class="py-2 text-right font-mono">${(f.packets || 0).toLocaleString()}</td>
         <td class="py-2 text-right font-mono text-emerald-400">${formatBytes(f.bytes || 0)}</td>
       </tr>
-    `).join('') || '<tr><td colspan="12" class="py-4 text-center text-slate-500">No records matching query</td></tr>';
+    `).join('') || '<tr><td colspan="13" class="py-4 text-center text-slate-500">No records matching query</td></tr>';
 
   } catch (e) {
     console.error('Failed to query raw flows:', e);
@@ -1457,11 +1483,19 @@ let currentPatternViewMode = 'sankey';
 let currentBarCategory = 'providers';
 let activePatternMultiviewData = null;
 let currentPatternPreset = 'DYNAMIC';
+let patDevicesCache = [];
+let patInterfaceDetailsCache = [];
+let patSelectedDeviceIds = new Set();
+let patSelectedInterfaces = new Set();
+let patRootLogic = 'AND';
+let patLogicGroups = [];
 
 async function loadPatternStudio() {
   try {
     const res = await fetch('/api/v1/pattern/options');
     const opts = await res.json();
+    patDevicesCache = opts.devices || [];
+    patInterfaceDetailsCache = opts.interface_details || [];
 
     const devSelect = document.getElementById('pat-device');
     if (devSelect && opts.devices) {
@@ -1472,6 +1506,8 @@ async function loadPatternStudio() {
         devSelect.value = prevDev;
       }
     }
+    renderPatMultiDevList('');
+    renderPatMultiIfList('');
 
     if (!patternOptionsLoaded) {
       const upSelect = document.getElementById('pat-upstream');
@@ -1784,30 +1820,47 @@ async function executePatternQuery() {
   const timeVal = document.getElementById('pat-time')?.value;
   const timeMinutes = timeVal === 'CUSTOM' ? 60 : parseInt(timeVal || 60);
 
+  const devIdSingle = document.getElementById('pat-device')?.value || '';
+  const mergedDevIds = patSelectedDeviceIds.size > 0
+    ? Array.from(patSelectedDeviceIds)
+    : (devIdSingle ? [devIdSingle] : []);
+  const inIfText = document.getElementById('pat-in-if')?.value.trim() || '';
+  const mergedIfs = patSelectedInterfaces.size > 0
+    ? Array.from(new Set([...Array.from(patSelectedInterfaces), ...(inIfText ? _splitCsv(inIfText) : [])]))
+    : null;
+  const activeLogicGroups = _getActivePatLogicGroups();
+
   const reqBody = {
-    src_as: document.getElementById('pat-src-as').value ? parseInt(document.getElementById('pat-src-as').value) : null,
-    dst_as: document.getElementById('pat-dst-as').value ? parseInt(document.getElementById('pat-dst-as').value) : null,
-    src_country: document.getElementById('pat-src-country').value || null,
-    dst_country: document.getElementById('pat-dst-country').value || null,
-    src_prefix: document.getElementById('pat-src-prefix').value || null,
-    dst_prefix: document.getElementById('pat-dst-prefix').value || null,
+    src_as: document.getElementById('pat-src-as')?.value.trim() || null,
+    dst_as: document.getElementById('pat-dst-as')?.value.trim() || null,
+    src_country: document.getElementById('pat-src-country')?.value.trim() || null,
+    dst_country: document.getElementById('pat-dst-country')?.value.trim() || null,
+    src_ip: document.getElementById('pat-src-ip')?.value.trim() || null,
+    dst_ip: document.getElementById('pat-dst-ip')?.value.trim() || null,
+    src_prefix: document.getElementById('pat-src-prefix')?.value.trim() || null,
+    dst_prefix: document.getElementById('pat-dst-prefix')?.value.trim() || null,
     prefix_mask: parseInt(document.getElementById('pat-prefix-mask')?.value || '24', 10),
     ip_version: document.getElementById('pat-ip-version')?.value || null,
     min_prefix_mbps: parseFloat(document.getElementById('pat-min-mbps')?.value ?? '100'),
-    in_if_name: document.getElementById('pat-in-if').value || null,
-    device_id: document.getElementById('pat-device').value || null,
+    in_if_name: mergedIfs ? null : (inIfText || null),
+    interfaces: mergedIfs,
+    device_id: mergedDevIds.length === 1 ? mergedDevIds[0] : null,
+    device_ids: mergedDevIds.length > 1 ? mergedDevIds : null,
     device_name: document.getElementById('pat-device-name')?.value.trim() || null,
     if_description: document.getElementById('pat-if-desc')?.value.trim() || null,
-    application: document.getElementById('pat-app').value || null,
-    dscp: document.getElementById('pat-dscp').value !== "" ? parseInt(document.getElementById('pat-dscp').value) : null,
-    flow_direction: document.getElementById('pat-direction').value || null,
+    application: document.getElementById('pat-app')?.value || null,
+    dscp: document.getElementById('pat-dscp')?.value !== "" ? parseInt(document.getElementById('pat-dscp').value) : null,
+    flow_direction: document.getElementById('pat-direction')?.value || null,
     upstream_provider: document.getElementById('pat-upstream')?.value || null,
     service_name: document.getElementById('pat-service')?.value || null,
+    root_logic: patRootLogic,
+    filter_groups: activeLogicGroups.length ? activeLogicGroups : null,
     time_window_minutes: timeMinutes,
     start_time: startDt || null,
     end_time: endDt || null,
     preset: currentPatternPreset
   };
+  updateDrilldownBanner();
 
   try {
     const [queryRes, multiRes] = await Promise.all([
@@ -1939,6 +1992,8 @@ function resetPatternFilterFields() {
   document.getElementById('pat-dst-as').value = '';
   document.getElementById('pat-src-country').value = '';
   document.getElementById('pat-dst-country').value = '';
+  if (document.getElementById('pat-src-ip')) document.getElementById('pat-src-ip').value = '';
+  if (document.getElementById('pat-dst-ip')) document.getElementById('pat-dst-ip').value = '';
   document.getElementById('pat-src-prefix').value = '';
   document.getElementById('pat-dst-prefix').value = '';
   if (document.getElementById('pat-prefix-mask')) document.getElementById('pat-prefix-mask').value = '24';
@@ -1953,6 +2008,15 @@ function resetPatternFilterFields() {
   document.getElementById('pat-direction').value = '';
   if (document.getElementById('pat-upstream')) document.getElementById('pat-upstream').value = '';
   if (document.getElementById('pat-service')) document.getElementById('pat-service').value = '';
+  patSelectedDeviceIds.clear();
+  patSelectedInterfaces.clear();
+  patLogicGroups = [];
+  patRootLogic = 'AND';
+  if (document.getElementById('pat-root-logic')) document.getElementById('pat-root-logic').value = 'AND';
+  _updatePatMultiBadges();
+  renderPatLogicGroups();
+  renderPatMultiDevList('');
+  renderPatMultiIfList('');
   document.getElementById('pat-time').value = '60';
   clearPatternDatePreset(true);
 }
@@ -2087,6 +2151,8 @@ function updateDrilldownBanner() {
   const fields = [
     ['Src AS', 'pat-src-as'],
     ['Dst AS', 'pat-dst-as'],
+    ['Src IP', 'pat-src-ip'],
+    ['Dst IP', 'pat-dst-ip'],
     ['Src Prefix', 'pat-src-prefix'],
     ['Dst Prefix', 'pat-dst-prefix'],
     ['Device', 'pat-device-name'],
@@ -2099,24 +2165,383 @@ function updateDrilldownBanner() {
     .map(([label, id]) => ({ label, id, val: document.getElementById(id)?.value.trim() || '' }))
     .filter(x => x.val);
 
-  if (!active.length) {
+  const chipHtml = active.map(x => `
+    <span class="px-2 py-0.5 rounded bg-slate-900 border border-cyan-500/40 text-cyan-200 flex items-center space-x-1">
+      <span class="text-slate-400">${x.label}:</span>
+      <b>${_fsEsc(x.val)}</b>
+      <button onclick="drilldownByFilter('${x.id}', '')" class="ml-1 text-slate-400 hover:text-rose-400" title="Remove filter">&times;</button>
+    </span>
+  `);
+
+  if (patSelectedDeviceIds.size > 0) {
+    chipHtml.push(`
+      <span class="px-2 py-0.5 rounded bg-slate-900 border border-purple-500/40 text-purple-200 flex items-center space-x-1">
+        <span class="text-slate-400">Devices:</span><b>${patSelectedDeviceIds.size} selected</b>
+        <button onclick="patSelectedDeviceIds.clear(); _updatePatMultiBadges(); renderPatMultiDevList(''); executePatternQuery();" class="ml-1 text-slate-400 hover:text-rose-400">&times;</button>
+      </span>
+    `);
+  }
+  if (patSelectedInterfaces.size > 0) {
+    chipHtml.push(`
+      <span class="px-2 py-0.5 rounded bg-slate-900 border border-emerald-500/40 text-emerald-200 flex items-center space-x-1">
+        <span class="text-slate-400">Interfaces:</span><b>${patSelectedInterfaces.size} selected</b>
+        <button onclick="patSelectedInterfaces.clear(); _updatePatMultiBadges(); renderPatMultiIfList(''); executePatternQuery();" class="ml-1 text-slate-400 hover:text-rose-400">&times;</button>
+      </span>
+    `);
+  }
+  const logicDesc = _buildPatLogicPreviewText();
+  if (logicDesc) {
+    chipHtml.push(`
+      <span class="px-2 py-0.5 rounded bg-slate-900 border border-amber-500/40 text-amber-200 flex items-center space-x-1">
+        <span class="text-slate-400">Logic:</span><b>${_fsEsc(logicDesc.slice(0, 80))}${logicDesc.length > 80 ? '…' : ''}</b>
+        <button onclick="clearPatLogicGroups(); executePatternQuery();" class="ml-1 text-slate-400 hover:text-rose-400">&times;</button>
+      </span>
+    `);
+  }
+
+  if (!chipHtml.length) {
     banner.classList.add('hidden');
     chipsEl.innerHTML = '';
     return;
   }
 
-  chipsEl.innerHTML = active.map(x => `
-    <span class="px-2 py-0.5 rounded bg-slate-900 border border-cyan-500/40 text-cyan-200 flex items-center space-x-1">
-      <span class="text-slate-400">${x.label}:</span>
-      <b>${x.val}</b>
-      <button onclick="drilldownByFilter('${x.id}', '')" class="ml-1 text-slate-400 hover:text-rose-400" title="Remove filter">&times;</button>
-    </span>
-  `).join('');
+  chipsEl.innerHTML = chipHtml.join('');
   banner.classList.remove('hidden');
 }
 
 function clearSankeyDrilldown() {
   resetPatternFilters();
+}
+
+// ================= MULTI-DEVICE, MULTI-INTERFACE & BOOLEAN LOGIC BUILDER =================
+
+function _updatePatMultiBadges() {
+  const dc = document.getElementById('pat-multi-dev-count');
+  if (dc) {
+    dc.innerText = String(patSelectedDeviceIds.size);
+    dc.classList.toggle('hidden', patSelectedDeviceIds.size === 0);
+  }
+  const ic = document.getElementById('pat-multi-if-count');
+  if (ic) {
+    ic.innerText = String(patSelectedInterfaces.size);
+    ic.classList.toggle('hidden', patSelectedInterfaces.size === 0);
+  }
+  const lc = document.getElementById('pat-logic-count-badge');
+  const activeConds = _getActivePatLogicGroups().reduce((acc, g) => acc + g.conditions.length, 0);
+  if (lc) {
+    lc.innerText = String(activeConds);
+    lc.classList.toggle('hidden', activeConds === 0);
+  }
+}
+
+function togglePatMultiDevPopover(ev) {
+  ev?.stopPropagation();
+  document.getElementById('pat-multi-if-popover')?.classList.add('hidden');
+  const pop = document.getElementById('pat-multi-dev-popover');
+  if (pop) {
+    pop.classList.toggle('hidden');
+    if (!pop.classList.contains('hidden')) renderPatMultiDevList(document.getElementById('pat-multi-dev-search')?.value || '');
+  }
+}
+
+function renderPatMultiDevList(query) {
+  const el = document.getElementById('pat-multi-dev-list');
+  if (!el) return;
+  const q = String(query || '').trim().toLowerCase();
+  const rows = patDevicesCache.filter(d => !q || String(d.device_name || '').toLowerCase().includes(q) || String(d.device_id || '').toLowerCase().includes(q) || String(d.site || '').toLowerCase().includes(q));
+  el.innerHTML = rows.map(d => `
+    <label class="flex items-center space-x-2 px-1.5 py-1 rounded hover:bg-slate-800/80 cursor-pointer text-slate-200">
+      <input type="checkbox" class="rounded bg-slate-800 border-slate-600" ${patSelectedDeviceIds.has(d.device_id) ? 'checked' : ''} onchange="onPatMultiDevCheck('${_fsEsc(d.device_id)}', this.checked)">
+      <span class="truncate" title="${_fsEsc(d.device_name)} (${_fsEsc(d.site || '')})">${_fsEsc(d.device_name)}</span>
+    </label>
+  `).join('') || '<div class="text-slate-500 px-1 py-2">No devices match.</div>';
+}
+
+function filterPatMultiDevList(val) { renderPatMultiDevList(val); }
+
+function onPatMultiDevCheck(devId, checked) {
+  if (checked) patSelectedDeviceIds.add(devId);
+  else patSelectedDeviceIds.delete(devId);
+  _updatePatMultiBadges();
+  renderPatMultiIfList(document.getElementById('pat-multi-if-search')?.value || '');
+}
+
+function selectAllPatMultiDevs(flag) {
+  patSelectedDeviceIds.clear();
+  if (flag) patDevicesCache.forEach(d => patSelectedDeviceIds.add(d.device_id));
+  _updatePatMultiBadges();
+  renderPatMultiDevList(document.getElementById('pat-multi-dev-search')?.value || '');
+  renderPatMultiIfList(document.getElementById('pat-multi-if-search')?.value || '');
+}
+
+function applyPatMultiDevSelection() {
+  document.getElementById('pat-multi-dev-popover')?.classList.add('hidden');
+  if (patSelectedDeviceIds.size > 0 && document.getElementById('pat-device')) {
+    document.getElementById('pat-device').value = patSelectedDeviceIds.size === 1 ? Array.from(patSelectedDeviceIds)[0] : '';
+  }
+  executePatternQuery();
+}
+
+function togglePatMultiIfPopover(ev) {
+  ev?.stopPropagation();
+  document.getElementById('pat-multi-dev-popover')?.classList.add('hidden');
+  const pop = document.getElementById('pat-multi-if-popover');
+  if (pop) {
+    pop.classList.toggle('hidden');
+    if (!pop.classList.contains('hidden')) renderPatMultiIfList(document.getElementById('pat-multi-if-search')?.value || '');
+  }
+}
+
+function renderPatMultiIfList(query) {
+  const el = document.getElementById('pat-multi-if-list');
+  if (!el) return;
+  const q = String(query || '').trim().toLowerCase();
+  const singleDev = document.getElementById('pat-device')?.value || '';
+  const allowedDevs = patSelectedDeviceIds.size > 0 ? patSelectedDeviceIds : (singleDev ? new Set([singleDev]) : null);
+  const rows = patInterfaceDetailsCache.filter(i => {
+    if (allowedDevs && !allowedDevs.has(i.device_id)) return false;
+    if (!q) return true;
+    return String(i.if_name || '').toLowerCase().includes(q)
+      || String(i.if_alias || '').toLowerCase().includes(q)
+      || String(i.device_name || '').toLowerCase().includes(q);
+  }).slice(0, 120);
+  el.innerHTML = rows.map(i => {
+    const key = `${i.device_id}:${i.if_index}`;
+    const label = `${i.if_name}${i.if_alias ? ' (' + i.if_alias + ')' : ''} — ${i.device_name}`;
+    return `
+      <label class="flex items-center space-x-2 px-1.5 py-1 rounded hover:bg-slate-800/80 cursor-pointer text-slate-200">
+        <input type="checkbox" class="rounded bg-slate-800 border-slate-600" ${patSelectedInterfaces.has(key) ? 'checked' : ''} onchange="onPatMultiIfCheck('${_fsEsc(key)}', this.checked)">
+        <span class="truncate" title="${_fsEsc(label)}">${_fsEsc(label)}</span>
+      </label>
+    `;
+  }).join('') || '<div class="text-slate-500 px-1 py-2">No interfaces match.</div>';
+}
+
+function filterPatMultiIfList(val) { renderPatMultiIfList(val); }
+
+function onPatMultiIfCheck(key, checked) {
+  if (checked) patSelectedInterfaces.add(key);
+  else patSelectedInterfaces.delete(key);
+  _updatePatMultiBadges();
+}
+
+function selectAllPatMultiIfs(flag) {
+  if (!flag) patSelectedInterfaces.clear();
+  _updatePatMultiBadges();
+  renderPatMultiIfList(document.getElementById('pat-multi-if-search')?.value || '');
+}
+
+function applyPatMultiIfSelection() {
+  document.getElementById('pat-multi-if-popover')?.classList.add('hidden');
+  executePatternQuery();
+}
+
+document.addEventListener('click', (ev) => {
+  const dp = document.getElementById('pat-multi-dev-popover');
+  const ip = document.getElementById('pat-multi-if-popover');
+  if (dp && !dp.contains(ev.target) && !ev.target.closest?.('#btn-pat-multi-dev')) dp.classList.add('hidden');
+  if (ip && !ip.contains(ev.target) && !ev.target.closest?.('#btn-pat-multi-if')) ip.classList.add('hidden');
+});
+
+const PAT_LOGIC_FIELDS = [
+  ['src_ip', 'Source IP / CIDR'],
+  ['dst_ip', 'Dest IP / CIDR'],
+  ['any_ip', 'Any IP (Src or Dst)'],
+  ['src_prefix', 'Source Prefix'],
+  ['dst_prefix', 'Dest Prefix'],
+  ['device_name', 'Device (Name/ID/IP)'],
+  ['interface', 'Interface / ifAlias'],
+  ['src_as', 'Source ASN / Name'],
+  ['dst_as', 'Dest ASN / Name'],
+  ['any_as', 'Any ASN'],
+  ['src_country', 'Source Country'],
+  ['dst_country', 'Dest Country'],
+  ['protocol', 'Protocol (tcp/udp/icmp)'],
+  ['port', 'Any Port / Range'],
+  ['src_port', 'Source Port'],
+  ['dst_port', 'Dest Port'],
+  ['application', 'Application'],
+  ['dscp', 'DSCP'],
+  ['upstream_provider', 'Upstream Provider'],
+  ['service_name', 'Service Type'],
+  ['site', 'Site / PoP']
+];
+
+function togglePatLogicBuilder() {
+  document.getElementById('pat-logic-builder')?.classList.toggle('hidden');
+  if (!patLogicGroups.length && !document.getElementById('pat-logic-builder')?.classList.contains('hidden')) {
+    addPatLogicGroup();
+  }
+}
+
+function onPatRootLogicChange(val) {
+  patRootLogic = val === 'OR' ? 'OR' : 'AND';
+  _renderPatLogicPreview();
+}
+
+function addPatLogicGroup(presetGroup = null) {
+  patLogicGroups.push(presetGroup || {
+    logic: 'OR',
+    negate: false,
+    conditions: [{ field: 'src_ip', op: 'in', values: '' }]
+  });
+  renderPatLogicGroups();
+}
+
+function removePatLogicGroup(gIdx) {
+  patLogicGroups.splice(gIdx, 1);
+  renderPatLogicGroups();
+}
+
+function setPatGroupProp(gIdx, prop, val) {
+  if (!patLogicGroups[gIdx]) return;
+  patLogicGroups[gIdx][prop] = val;
+  _renderPatLogicPreview();
+}
+
+function addPatLogicCond(gIdx) {
+  if (!patLogicGroups[gIdx]) return;
+  patLogicGroups[gIdx].conditions.push({ field: 'dst_prefix', op: 'in', values: '' });
+  renderPatLogicGroups();
+}
+
+function removePatLogicCond(gIdx, cIdx) {
+  if (!patLogicGroups[gIdx]) return;
+  patLogicGroups[gIdx].conditions.splice(cIdx, 1);
+  if (patLogicGroups[gIdx].conditions.length === 0) patLogicGroups.splice(gIdx, 1);
+  renderPatLogicGroups();
+}
+
+function setPatCondProp(gIdx, cIdx, prop, val) {
+  const c = patLogicGroups[gIdx]?.conditions?.[cIdx];
+  if (!c) return;
+  c[prop] = val;
+  _updatePatMultiBadges();
+  _renderPatLogicPreview();
+}
+
+function clearPatLogicGroups() {
+  patLogicGroups = [];
+  renderPatLogicGroups();
+  _updatePatMultiBadges();
+}
+
+function applyPatLogicPreset(preset) {
+  document.getElementById('pat-logic-builder')?.classList.remove('hidden');
+  if (preset === 'multi_prefix_or') {
+    patRootLogic = 'AND';
+    patLogicGroups = [{
+      logic: 'OR', negate: false,
+      conditions: [
+        { field: 'src_prefix', op: 'in', values: '10.0.1.0/24, 10.0.2.0/24' },
+        { field: 'dst_prefix', op: 'in', values: '27.147.200.0/24, 103.197.154.0/24' }
+      ]
+    }];
+  } else if (preset === 'multi_dev_if') {
+    patRootLogic = 'AND';
+    patLogicGroups = [
+      { logic: 'OR', negate: false, conditions: [{ field: 'device_name', op: 'in', values: patDevicesCache.slice(0, 2).map(d => d.device_name).join(', ') }] },
+      { logic: 'OR', negate: false, conditions: [{ field: 'interface', op: 'in', values: '' }] }
+    ];
+  } else if (preset === 'src_or_dst_ip') {
+    patRootLogic = 'AND';
+    patLogicGroups = [{
+      logic: 'OR', negate: false,
+      conditions: [{ field: 'any_ip', op: 'in', values: '' }]
+    }];
+  } else if (preset === 'exclude_prefix') {
+    patRootLogic = 'AND';
+    patLogicGroups = [{
+      logic: 'AND', negate: true,
+      conditions: [{ field: 'dst_prefix', op: 'in', values: '10.0.0.0/8, 192.168.0.0/16' }]
+    }];
+  }
+  const rl = document.getElementById('pat-root-logic');
+  if (rl) rl.value = patRootLogic;
+  renderPatLogicGroups();
+}
+
+function _getActivePatLogicGroups() {
+  return patLogicGroups
+    .map(g => ({
+      logic: g.logic === 'OR' ? 'OR' : 'AND',
+      negate: !!g.negate,
+      conditions: (g.conditions || []).filter(c => String(c.values || '').trim() !== '')
+    }))
+    .filter(g => g.conditions.length > 0);
+}
+
+function _buildPatLogicPreviewText() {
+  const active = _getActivePatLogicGroups();
+  if (!active.length) return '';
+  return active.map(g => {
+    const inner = g.conditions.map(c => `${c.field} ${c.op.toUpperCase().replace('_', ' ')} [${c.values.trim()}]`).join(` ${g.logic} `);
+    return g.negate ? `NOT (${inner})` : `(${inner})`;
+  }).join(` ${patRootLogic} `);
+}
+
+function _renderPatLogicPreview() {
+  const prev = document.getElementById('pat-logic-preview');
+  if (!prev) return;
+  const txt = _buildPatLogicPreviewText();
+  if (!txt) {
+    prev.classList.add('hidden');
+    prev.textContent = '';
+  } else {
+    prev.textContent = `WHERE ... AND ( ${txt} )`;
+    prev.classList.remove('hidden');
+  }
+}
+
+function renderPatLogicGroups() {
+  const el = document.getElementById('pat-logic-groups-container');
+  if (!el) return;
+  if (!patLogicGroups.length) {
+    el.innerHTML = '<div class="text-[11px] text-slate-500 py-1">No custom logic groups. Click "+ Add Logic Group" or pick a preset above.</div>';
+    _updatePatMultiBadges();
+    _renderPatLogicPreview();
+    return;
+  }
+  el.innerHTML = patLogicGroups.map((g, gIdx) => `
+    <div class="p-3 rounded-lg bg-slate-900/90 border border-slate-700/80 space-y-2">
+      <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div class="flex items-center space-x-2">
+          <span class="font-bold text-cyan-400">Group ${gIdx + 1}</span>
+          <select onchange="setPatGroupProp(${gIdx}, 'logic', this.value)" class="bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-cyan-300 font-bold">
+            <option value="AND" ${g.logic === 'AND' ? 'selected' : ''}>Match ALL (AND)</option>
+            <option value="OR" ${g.logic === 'OR' ? 'selected' : ''}>Match ANY (OR)</option>
+          </select>
+          <label class="flex items-center space-x-1 text-rose-300 cursor-pointer">
+            <input type="checkbox" ${g.negate ? 'checked' : ''} onchange="setPatGroupProp(${gIdx}, 'negate', this.checked)" class="rounded bg-slate-800 border-slate-600">
+            <span class="font-bold">NOT (Exclude)</span>
+          </label>
+        </div>
+        <div class="flex items-center space-x-1.5">
+          <button type="button" onclick="addPatLogicCond(${gIdx})" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700">+ Condition</button>
+          <button type="button" onclick="removePatLogicGroup(${gIdx})" class="px-2 py-0.5 rounded bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 border border-rose-800/50">Remove</button>
+        </div>
+      </div>
+      <div class="space-y-1.5">
+        ${g.conditions.map((c, cIdx) => `
+          <div class="flex flex-wrap sm:flex-nowrap items-center gap-1.5 text-[11px]">
+            <select onchange="setPatCondProp(${gIdx}, ${cIdx}, 'field', this.value)" class="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-slate-200">
+              ${PAT_LOGIC_FIELDS.map(([fk, fl]) => `<option value="${fk}" ${c.field === fk ? 'selected' : ''}>${fl}</option>`).join('')}
+            </select>
+            <select onchange="setPatCondProp(${gIdx}, ${cIdx}, 'op', this.value)" class="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-amber-300 font-semibold">
+              <option value="in" ${c.op === 'in' ? 'selected' : ''}>IN (any)</option>
+              <option value="not_in" ${c.op === 'not_in' ? 'selected' : ''}>NOT IN</option>
+              <option value="contains" ${c.op === 'contains' ? 'selected' : ''}>CONTAINS</option>
+              <option value="not_contains" ${c.op === 'not_contains' ? 'selected' : ''}>NOT CONTAINS</option>
+            </select>
+            <input type="text" value="${_fsEsc(c.values || '')}" oninput="setPatCondProp(${gIdx}, ${cIdx}, 'values', this.value)" placeholder="comma-separated values (IPs, CIDRs, devices, interfaces...)" class="flex-1 min-w-[180px] bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-slate-100 outline-none focus:border-cyan-500">
+            <button type="button" onclick="removePatLogicCond(${gIdx}, ${cIdx})" class="px-2 py-1 rounded bg-slate-800 hover:bg-rose-900/70 text-slate-400 hover:text-rose-200">&times;</button>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  `).join('');
+  _updatePatMultiBadges();
+  _renderPatLogicPreview();
 }
 
 // ================= TRAFFIC PATTERN COMPARISON STUDIO (DoD, WoW, MoM) =================

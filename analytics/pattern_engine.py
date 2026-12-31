@@ -15,6 +15,15 @@ from typing import Dict, Any, List, Optional, Tuple
 from storage.engine import BaseStorageEngine
 from analytics.time_utils import utc_cutoff_sql, utc_now_naive
 from auth.scope_sql import build_user_scope_sql, scope_requires_raw_flows
+from analytics.filter_builder import (
+    all_dst_tokens_are_host,
+    cidr_to_sql_clause,
+    compile_filter_groups,
+    compile_multi_field_clauses,
+    criteria_requires_raw_flows,
+    describe_filter_groups,
+    ip_to_int_sql,
+)
 
 def cidr_to_int_range(cidr_str: str) -> Optional[tuple[int, int]]:
     """Converts an IPv4 CIDR like '10.0.0.0/16' or single IP into (start_int, end_int). Returns None for IPv6."""
@@ -24,34 +33,6 @@ def cidr_to_int_range(cidr_str: str) -> Optional[tuple[int, int]]:
         if net.version != 4:
             return None
         return int(net.network_address), int(net.broadcast_address)
-    except Exception:
-        return None
-
-def ip_to_int_sql(col_name: str) -> str:
-    """Safe SQL expression in DuckDB converting an IPv4 string to a 32-bit integer (NULL-safe for IPv6 rows)."""
-    return (
-        f"(TRY_CAST(split_part({col_name}, '.', 1) AS BIGINT) * 16777216 + "
-        f"TRY_CAST(split_part({col_name}, '.', 2) AS BIGINT) * 65536 + "
-        f"TRY_CAST(split_part({col_name}, '.', 3) AS BIGINT) * 256 + "
-        f"TRY_CAST(split_part({col_name}, '.', 4) AS BIGINT))"
-    )
-
-def cidr_to_sql_clause(col_name: str, cidr_str: str) -> Optional[str]:
-    """Converts an IPv4 or IPv6 CIDR/address into a bit-exact, dual-stack-safe DuckDB SQL predicate."""
-    try:
-        s = str(cidr_str or "").strip()
-        if not s:
-            return None
-        if "/" in s:
-            net = ipaddress.ip_network(s, strict=False)
-        else:
-            ip_obj = ipaddress.ip_address(s)
-            net = ipaddress.ip_network(f"{ip_obj}/{128 if ip_obj.version == 6 else 32}", strict=False)
-        start_i = int(net.network_address)
-        end_i = int(net.broadcast_address)
-        if net.version == 4:
-            return f"(strpos({col_name}, ':') = 0 AND strpos({col_name}, '.') > 0 AND {ip_to_int_sql(col_name)} BETWEEN {start_i} AND {end_i})"
-        return f"(strpos({col_name}, ':') > 0 AND ipv6_hex32(split_part({col_name}, '/', 1)) BETWEEN '{start_i:032x}' AND '{end_i:032x}')"
     except Exception:
         return None
 
@@ -200,139 +181,85 @@ class TrafficPatternEngine:
         return time_clause, duration_sec, bucket_sec, start_iso, end_iso
 
     def build_where_clause(self, criteria: Dict[str, Any], minutes: int = 60, use_agg: bool = False) -> str:
+        from enrichment.snmp_cache import snmp_cache
+
         time_clause, _, _, _, _ = self.parse_time_bounds(criteria, default_minutes=minutes)
         clauses = [time_clause]
 
+        def _add(field_name: str, raw_val: Any, default_op: str = "in"):
+            if raw_val in (None, "", []):
+                return
+            for c in compile_multi_field_clauses(
+                field_name, raw_val, use_agg=use_agg, snmp_cache=snmp_cache, default_op=default_op
+            ):
+                clauses.append(c)
+
         # 0. IP Version Filter (Dual-Stack IPv4 / IPv6)
-        ip_ver = str(criteria.get("ip_version") or "").strip()
-        if ip_ver == "6":
-            clauses.append("strpos(dst_prefix24, ':') > 0" if use_agg else "(strpos(src_ip, ':') > 0 OR strpos(dst_ip, ':') > 0)")
-        elif ip_ver == "4":
-            clauses.append("strpos(dst_prefix24, ':') = 0" if use_agg else "(strpos(src_ip, ':') = 0 AND strpos(dst_ip, ':') = 0)")
+        _add("ip_version", criteria.get("ip_version"))
 
-        # 1. ASN Filters (Source, Destination, or ASN-to-ASN - supports numeric AS, 'AS15169', or AS name)
-        for key_name, num_col, name_col in (("src_as", "src_as", "src_as_name"), ("dst_as", "dst_as", "dst_as_name")):
-            raw_val = criteria.get(key_name)
-            if raw_val:
-                s_val = str(raw_val).strip()
-                num_cand = s_val[2:].strip() if s_val.upper().startswith("AS") and s_val[2:].strip().isdigit() else s_val
-                if num_cand.isdigit():
-                    clauses.append(f"{num_col} = {int(num_cand)}")
-                else:
-                    safe_as = s_val.replace("'", "''").lower()
-                    clauses.append(f"LOWER({name_col}) LIKE '%{safe_as}%'")
+        # 1. ASN Filters (multi-value numeric, 'AS15169', or AS name, with '!' exclusion)
+        for k in ("src_as", "src_asns"):
+            _add("src_as", criteria.get(k))
+        for k in ("dst_as", "dst_asns"):
+            _add("dst_as", criteria.get(k))
+        _add("any_as", criteria.get("any_as"))
 
-        # 2. Specific IP Filters (IPv4 & IPv6)
-        if criteria.get("src_ip"):
-            sip = str(criteria["src_ip"]).strip()
-            if "/" in sip or ":" in sip:
-                c_sql = cidr_to_sql_clause("src_ip", sip)
-                clauses.append(c_sql if c_sql else f"src_ip LIKE '{sip.replace(chr(39), '')}%'")
-            else:
-                clauses.append(f"src_ip LIKE '{sip.replace(chr(39), '')}%'")
+        # 2. Specific IP Filters (multi-value IPv4/IPv6/CIDR/partial prefix, with '!' exclusion)
+        for k in ("src_ip", "src_ips"):
+            _add("src_ip", criteria.get(k))
+        for k in ("dst_ip", "dst_ips"):
+            _add("dst_ip", criteria.get(k))
+        _add("any_ip", criteria.get("any_ip"))
 
-        if criteria.get("dst_ip"):
-            dip = str(criteria["dst_ip"]).strip()
-            if "/" in dip or ":" in dip:
-                c_sql = cidr_to_sql_clause("dst_ip", dip)
-                clauses.append(c_sql if c_sql else f"dst_ip LIKE '{dip.replace(chr(39), '')}%'")
-            else:
-                clauses.append(f"dst_ip LIKE '{dip.replace(chr(39), '')}%'")
+        # 3. CIDR Prefix Filters (multi-value IPv4/IPv6, with '!' exclusion)
+        for k in ("src_prefix", "src_prefixes"):
+            _add("src_prefix", criteria.get(k))
+        for k in ("dst_prefix", "dst_prefixes"):
+            _add("dst_prefix", criteria.get(k))
 
-        # 3. CIDR Prefix Filters (Source Prefix, Destination Prefix — IPv4 & IPv6)
-        if criteria.get("src_prefix"):
-            c_sql = cidr_to_sql_clause("src_ip", str(criteria["src_prefix"]))
-            if c_sql:
-                clauses.append(c_sql)
-
-        if criteria.get("dst_prefix"):
-            c_sql = cidr_to_sql_clause("dst_ip", str(criteria["dst_prefix"]))
-            if c_sql:
-                clauses.append(c_sql)
-
-        # 4. Device and Interface Filters
-        if criteria.get("device_id"):
-            clauses.append(f"device_id = '{criteria['device_id'].strip()}'")
-        if criteria.get("device_name"):
-            from enrichment.snmp_cache import snmp_cache
-            dev_q = str(criteria["device_name"]).strip().replace("'", "''").lower()
-            matched_dev_ids = [
-                f"'{did.replace(chr(39), chr(39)*2)}'"
-                for did, dmeta in snmp_cache.devices.items()
-                if dev_q in str(dmeta.get("hostname", "")).lower() or dev_q in str(dmeta.get("ip", "")).lower() or dev_q == str(did).lower()
-            ]
-            if matched_dev_ids:
-                clauses.append(f"(device_id IN ({', '.join(matched_dev_ids[:50])}) OR LOWER(device_name) LIKE '%{dev_q}%')")
-            else:
-                clauses.append(f"LOWER(device_name) LIKE '%{dev_q}%'")
-        if criteria.get("in_if_name"):
-            from enrichment.snmp_cache import snmp_cache
-            if_q = str(criteria["in_if_name"]).strip().lower()
-            safe_if = if_q.replace("'", "''")
-            matched_if_pairs = []
-            for k, meta in snmp_cache.interfaces.items():
-                name = str(meta.get("name", "")).lower()
-                alias = str(meta.get("alias", "")).lower()
-                if if_q in name or if_q in alias:
-                    dev_id = meta.get("device_id") or snmp_cache.device_by_ip.get(meta.get("device_ip", ""), {}).get("device_id")
-                    if_idx = meta.get("if_index")
-                    if dev_id and if_idx is not None:
-                        idx_i = int(if_idx)
-                        matched_if_pairs.append(f"(device_id = '{dev_id}' AND (in_ifindex = {idx_i} OR out_ifindex = {idx_i}))")
-            if if_q.startswith("ifindex-") and if_q[8:].isdigit():
-                raw_idx = int(if_q[8:])
-                matched_if_pairs.append(f"(in_ifindex = {raw_idx} OR out_ifindex = {raw_idx})")
-            if matched_if_pairs:
-                or_clause = " OR ".join(matched_if_pairs[:100])
-                clauses.append(f"({or_clause} OR LOWER(in_if_name) LIKE '%{safe_if}%' OR LOWER(out_if_name) LIKE '%{safe_if}%')")
-            else:
-                clauses.append(f"(LOWER(in_if_name) LIKE '%{safe_if}%' OR LOWER(out_if_name) LIKE '%{safe_if}%')")
-        if criteria.get("out_if_name"):
-            out_q = str(criteria["out_if_name"]).strip().replace("'", "''").lower()
-            clauses.append(f"LOWER(out_if_name) LIKE '%{out_q}%'")
-        if criteria.get("if_description"):
-            from enrichment.snmp_cache import snmp_cache
-            desc_q = str(criteria["if_description"]).strip().lower()
-            matched_pairs = []
-            for k, meta in snmp_cache.interfaces.items():
-                alias = str(meta.get("alias", "")).lower()
-                name = str(meta.get("name", "")).lower()
-                if desc_q in alias or desc_q in name:
-                    dev_id = meta.get("device_id") or snmp_cache.device_by_ip.get(meta.get("device_ip", ""), {}).get("device_id")
-                    if_idx = meta.get("if_index")
-                    if dev_id and if_idx is not None:
-                        idx_i = int(if_idx)
-                        matched_pairs.append(f"(device_id = '{dev_id}' AND (in_ifindex = {idx_i} OR out_ifindex = {idx_i}))")
-            safe_desc = desc_q.replace("'", "''")
-            if matched_pairs:
-                or_clause = " OR ".join(matched_pairs[:100])
-                clauses.append(f"({or_clause} OR LOWER(in_if_name) LIKE '%{safe_desc}%' OR LOWER(out_if_name) LIKE '%{safe_desc}%')")
-            else:
-                clauses.append(f"(LOWER(in_if_name) LIKE '%{safe_desc}%' OR LOWER(out_if_name) LIKE '%{safe_desc}%')")
+        # 4. Device and Interface Filters (multi-value + SNMP alias resolution)
+        for k in ("device_id", "device_ids"):
+            _add("device_id", criteria.get(k))
+        for k in ("device_name", "device_names"):
+            _add("device_name", criteria.get(k))
+        for k in ("interface", "interfaces"):
+            _add("interface", criteria.get(k))
+        for k in ("in_if_name", "in_if_names"):
+            _add("in_if_name", criteria.get(k))
+        for k in ("out_if_name", "out_if_names"):
+            _add("out_if_name", criteria.get(k))
+        for k in ("if_description", "if_descriptions"):
+            _add("if_description", criteria.get(k))
 
         # 5. Country Filters
-        if criteria.get("src_country"):
-            clauses.append(f"src_country = '{criteria['src_country'].strip().upper()}'")
-        if criteria.get("dst_country"):
-            clauses.append(f"dst_country = '{criteria['dst_country'].strip().upper()}'")
+        _add("src_country", criteria.get("src_country"))
+        _add("dst_country", criteria.get("dst_country"))
 
-        # 6. Application, Protocol, DSCP
-        if criteria.get("application"):
-            clauses.append(f"application = '{criteria['application'].strip()}'")
-        if criteria.get("protocol") is not None and str(criteria["protocol"]).isdigit():
-            clauses.append(f"protocol = {int(criteria['protocol'])}")
-        if criteria.get("dscp") is not None and str(criteria["dscp"]).isdigit():
-            clauses.append(f"dscp = {int(criteria['dscp'])}")
-        if criteria.get("flow_direction"):
-            clauses.append(f"flow_direction LIKE '%{criteria['flow_direction'].strip()}%'")
+        # 6. Application, Protocol, Ports, DSCP, Flow Direction
+        _add("application", criteria.get("application"))
+        _add("protocol", criteria.get("protocol"))
+        _add("port", criteria.get("port"))
+        _add("src_port", criteria.get("src_port"))
+        _add("dst_port", criteria.get("dst_port"))
+        _add("dscp", criteria.get("dscp"))
+        _add("flow_direction", criteria.get("flow_direction"), default_op="contains")
 
         # 7. Upstream Provider & Service Filters (IIG / Transit / Peering / CDN)
-        if criteria.get("upstream_provider"):
-            clauses.append(f"upstream_provider = '{criteria['upstream_provider'].strip()}'")
-        if criteria.get("service_name"):
-            clauses.append(f"service_name = '{criteria['service_name'].strip().upper()}'")
+        _add("upstream_provider", criteria.get("upstream_provider"))
+        _add("service_name", criteria.get("service_name"))
+        _add("site", criteria.get("site"))
 
-        # 8. Server-Side RBAC User Scope Limitation
+        # 8. Nested Multi-Logic Boolean Filter Groups (AND / OR / NOT)
+        fg_sql = compile_filter_groups(
+            criteria.get("filter_groups"),
+            root_logic=criteria.get("root_logic", "AND"),
+            use_agg=use_agg,
+            snmp_cache=snmp_cache,
+        )
+        if fg_sql:
+            clauses.append(fg_sql)
+
+        # 9. SECURITY INVARIANT: Server-Side RBAC User Scope Limitation ALWAYS outer-ANDed
         scope_sql = build_user_scope_sql(criteria.get("_user_scope"), use_agg=use_agg)
         if scope_sql:
             clauses.append(scope_sql)
@@ -351,7 +278,7 @@ class TrafficPatternEngine:
         - Top upstreams and services
         """
         time_clause, duration_sec, interval_sec, start_iso, end_iso = self.parse_time_bounds(criteria, default_minutes=minutes)
-        has_host_filter = any(criteria.get(k) not in (None, "") for k in self.HOST_ONLY_FILTERS) or scope_requires_raw_flows(criteria.get("_user_scope"))
+        has_host_filter = criteria_requires_raw_flows(criteria)
         where_agg = self.build_where_clause(criteria, minutes=minutes, use_agg=True)
         use_agg = (not has_host_filter) and self._has_agg_data(where_agg)
         where_clause = where_agg if use_agg else self.build_where_clause(criteria, minutes=minutes, use_agg=False)
@@ -607,7 +534,8 @@ class TrafficPatternEngine:
             "top_prefix_to_interface": top_prefix_to_interface,
             "top_countries": top_countries,
             "top_applications": top_apps,
-            "top_upstreams": top_upstreams
+            "top_upstreams": top_upstreams,
+            "active_logic_summary": describe_filter_groups(criteria.get("filter_groups"), criteria.get("root_logic", "AND"))
         }
 
     def compare_traffic_patterns(
@@ -1175,9 +1103,8 @@ class TrafficPatternEngine:
         raw_min_mbps = criteria.get("min_prefix_mbps")
         min_prefix_mbps = max(0.0, float(100.0 if raw_min_mbps in (None, "") else raw_min_mbps))
         max_nodes = max(20, min(200, int(criteria.get("max_nodes") or (100 if min_prefix_mbps == 0 else 60))))
-        dst_f = str(criteria.get("dst_prefix") or criteria.get("dst_ip") or "").strip()
-        is_host_mask = (req_mask == 32 or (dst_f and ("/32" in dst_f or "/128" in dst_f or "/" not in dst_f)))
-        has_host_filter = any(criteria.get(k) not in (None, "") for k in self.HOST_ONLY_FILTERS) or scope_requires_raw_flows(criteria.get("_user_scope"))
+        is_host_mask = (req_mask == 32 or all_dst_tokens_are_host(criteria))
+        has_host_filter = criteria_requires_raw_flows(criteria)
         where_agg = self.build_where_clause(criteria, minutes=minutes, use_agg=True)
         use_agg = (not is_host_mask) and (not has_host_filter) and self._has_agg_data(where_agg)
         where_clause = where_agg if use_agg else self.build_where_clause(criteria, minutes=minutes, use_agg=False)
@@ -1193,7 +1120,10 @@ class TrafficPatternEngine:
             dst_prefix_expr = "dst_prefix24" if use_agg else "ip_prefix_default(dst_ip)"
 
         narrowing_keys = (
-            "src_ip", "dst_ip", "src_prefix", "dst_prefix", "src_as", "dst_as",
+            "src_ip", "src_ips", "dst_ip", "dst_ips", "any_ip",
+            "src_prefix", "src_prefixes", "dst_prefix", "dst_prefixes",
+            "src_as", "src_asns", "dst_as", "dst_asns", "any_as",
+            "device_ids", "interfaces", "filter_groups",
             "protocol", "port", "src_port", "dst_port", "application", "dscp", "flow_direction"
         )
         is_traffic_filtered = any(bool(criteria.get(k)) for k in narrowing_keys)

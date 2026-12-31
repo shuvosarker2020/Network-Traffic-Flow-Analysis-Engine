@@ -514,36 +514,88 @@
 
           <!-- Multi-Condition Filter Grid -->
           <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 bg-slate-900/60 p-4 rounded-xl border border-slate-800/80 mb-4 text-xs">
-            <!-- Row 1: ASN to ASN -->
+            <!-- Row 1: ASN to ASN (Multi-Value & !Exclude) -->
             <div>
-              <label class="block text-slate-400 font-semibold mb-1">Source ASN</label>
-              <input type="text" id="pat-src-as" placeholder="e.g. 3356 (Lumen)" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
+              <label class="block text-slate-400 font-semibold mb-1">Source ASN(s) <span class="text-[10px] text-slate-500 font-normal">comma · !excl</span></label>
+              <input type="text" id="pat-src-as" placeholder="e.g. 3356, 15169, !64512" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
             </div>
             <div>
-              <label class="block text-slate-400 font-semibold mb-1">Destination ASN</label>
-              <input type="text" id="pat-dst-as" placeholder="e.g. 15169 (Google)" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
+              <label class="block text-slate-400 font-semibold mb-1">Destination ASN(s) <span class="text-[10px] text-slate-500 font-normal">comma · !excl</span></label>
+              <input type="text" id="pat-dst-as" placeholder="e.g. 15169, 13335, Google" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
             </div>
             <div>
-              <label class="block text-slate-400 font-semibold mb-1">Source Country</label>
+              <label class="block text-slate-400 font-semibold mb-1">Source Country(ies)</label>
               <input type="text" id="pat-src-country" placeholder="e.g. US, DE, JP" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
             </div>
             <div>
-              <label class="block text-slate-400 font-semibold mb-1">Destination Country</label>
-              <input type="text" id="pat-dst-country" placeholder="e.g. US, SE, SG" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
+              <label class="block text-slate-400 font-semibold mb-1">Destination Country(ies)</label>
+              <input type="text" id="pat-dst-country" placeholder="e.g. US, BD, SG" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
             </div>
 
-            <!-- Row 2: Prefix & IP to Interface & Device -->
+            <!-- Row 2: Multi Source/Dest IPs & Prefixes -->
             <div>
-              <label class="block text-slate-400 font-semibold mb-1">Source IP or CIDR Prefix</label>
-              <input type="text" id="pat-src-prefix" placeholder="e.g. 10.0.0.0/16 or 2400:c980::/32" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
+              <label class="block text-slate-400 font-semibold mb-1">Source IP(s) <span class="text-[10px] text-cyan-400/80 font-normal">multi · !excl</span></label>
+              <input type="text" id="pat-src-ip" placeholder="e.g. 10.0.1.5, 10.0.2.8, !10.0.1.9" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200 outline-none focus:border-cyan-500">
             </div>
             <div>
-              <label class="block text-slate-400 font-semibold mb-1">Ingress Interface</label>
-              <input type="text" id="pat-in-if" placeholder="e.g. HundredGigE0/0/0/1" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
+              <label class="block text-slate-400 font-semibold mb-1">Destination IP(s) <span class="text-[10px] text-cyan-400/80 font-normal">multi · !excl</span></label>
+              <input type="text" id="pat-dst-ip" placeholder="e.g. 8.8.8.8, 2001:4860::1" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200 outline-none focus:border-cyan-500">
             </div>
             <div>
-              <label class="block text-slate-400 font-semibold mb-1">Destination IP or CIDR Prefix</label>
-              <input type="text" id="pat-dst-prefix" placeholder="e.g. 8.8.8.0/24 or 2001:4860::/32" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
+              <label class="block text-slate-400 font-semibold mb-1">Source Prefix(es) CIDR <span class="text-[10px] text-slate-500 font-normal">comma · !excl</span></label>
+              <input type="text" id="pat-src-prefix" placeholder="e.g. 10.0.0.0/16, 2400:c980::/32" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200 outline-none focus:border-cyan-500">
+            </div>
+            <div>
+              <label class="block text-slate-400 font-semibold mb-1">Dest Prefix(es) CIDR <span class="text-[10px] text-slate-500 font-normal">comma · !excl</span></label>
+              <input type="text" id="pat-dst-prefix" placeholder="e.g. 27.147.200.0/24, 103.197.154.0/24" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200 outline-none focus:border-cyan-500">
+            </div>
+
+            <!-- Row 3: Multi-Device, Multi-Interface & Granularity -->
+            <div class="relative">
+              <label class="block text-slate-400 font-semibold mb-1 flex items-center justify-between">
+                <span>Exporter Device(s)</span>
+                <button type="button" id="btn-pat-multi-dev" onclick="togglePatMultiDevPopover(event)" class="text-[10px] text-cyan-400 hover:text-cyan-300 font-semibold">
+                  <i class="fa-solid fa-list-check mr-0.5"></i>Multi <span id="pat-multi-dev-count" class="hidden ml-0.5 px-1 rounded bg-cyan-500/20 border border-cyan-500/40">0</span>
+                </button>
+              </label>
+              <select id="pat-device" onchange="onPatternDeviceChange(this.value)" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
+                <option value="">All Active Devices</option>
+              </select>
+              <div id="pat-multi-dev-popover" class="hidden absolute z-30 left-0 right-0 mt-1 bg-slate-950 border border-cyan-500/40 rounded-lg shadow-2xl p-2.5 space-y-2">
+                <input type="text" id="pat-multi-dev-search" oninput="filterPatMultiDevList(this.value)" placeholder="Search routers..." class="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200 outline-none focus:border-cyan-500">
+                <div class="flex items-center justify-between text-[10px]">
+                  <button type="button" onclick="selectAllPatMultiDevs(true)" class="text-cyan-400 hover:underline">Select All</button>
+                  <button type="button" onclick="selectAllPatMultiDevs(false)" class="text-slate-400 hover:text-rose-400">Clear</button>
+                </div>
+                <div id="pat-multi-dev-list" class="max-h-44 overflow-y-auto space-y-1 text-[11px]"></div>
+                <button type="button" onclick="applyPatMultiDevSelection()" class="w-full py-1 rounded bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-[11px]">Apply Selected Devices</button>
+              </div>
+            </div>
+            <div class="relative">
+              <label class="block text-slate-400 font-semibold mb-1 flex items-center justify-between">
+                <span>Interface(s) <span class="text-[10px] text-slate-500 font-normal">comma · !excl</span></span>
+                <button type="button" id="btn-pat-multi-if" onclick="togglePatMultiIfPopover(event)" class="text-[10px] text-cyan-400 hover:text-cyan-300 font-semibold">
+                  <i class="fa-solid fa-list-check mr-0.5"></i>Multi <span id="pat-multi-if-count" class="hidden ml-0.5 px-1 rounded bg-cyan-500/20 border border-cyan-500/40">0</span>
+                </button>
+              </label>
+              <input type="text" id="pat-in-if" placeholder="e.g. ae11.586, Eth-Trunk42.1650" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
+              <div id="pat-multi-if-popover" class="hidden absolute z-30 left-0 right-0 mt-1 bg-slate-950 border border-cyan-500/40 rounded-lg shadow-2xl p-2.5 space-y-2 min-w-[280px]">
+                <input type="text" id="pat-multi-if-search" oninput="filterPatMultiIfList(this.value)" placeholder="Search interface or ifAlias..." class="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200 outline-none focus:border-cyan-500">
+                <div class="flex items-center justify-between text-[10px]">
+                  <span class="text-slate-500">Filtered to selected devices</span>
+                  <button type="button" onclick="selectAllPatMultiIfs(false)" class="text-slate-400 hover:text-rose-400">Clear</button>
+                </div>
+                <div id="pat-multi-if-list" class="max-h-48 overflow-y-auto space-y-1 text-[11px]"></div>
+                <button type="button" onclick="applyPatMultiIfSelection()" class="w-full py-1 rounded bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-[11px]">Apply Selected Interfaces</button>
+              </div>
+            </div>
+            <div>
+              <label class="block text-slate-400 font-semibold mb-1">Device Hostname(s) (Match)</label>
+              <input type="text" id="pat-device-name" placeholder="e.g. cisco-ny4, COLOASIA" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
+            </div>
+            <div>
+              <label class="block text-slate-400 font-semibold mb-1">Interface Alias(es) / Desc</label>
+              <input type="text" id="pat-if-desc" placeholder="e.g. TO_WCL-IIG, BSCCL" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
             </div>
             <div>
               <label class="block text-slate-400 font-semibold mb-1">Graph Prefix Granularity</label>
@@ -552,20 +604,6 @@
                 <option value="16">/16 IPv4 · /32 IPv6 (Supernet)</option>
                 <option value="32">/32 IPv4 · /128 IPv6 (Exact Host)</option>
               </select>
-            </div>
-            <div>
-              <label class="block text-slate-400 font-semibold mb-1">Exporter Device / Router</label>
-              <select id="pat-device" onchange="onPatternDeviceChange(this.value)" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
-                <option value="">All Active Devices</option>
-              </select>
-            </div>
-            <div>
-              <label class="block text-slate-400 font-semibold mb-1">Device Hostname (Match)</label>
-              <input type="text" id="pat-device-name" placeholder="e.g. cisco-ny4-edge" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
-            </div>
-            <div>
-              <label class="block text-slate-400 font-semibold mb-1">Interface Description (ifAlias)</label>
-              <input type="text" id="pat-if-desc" placeholder="e.g. Transit to Tata / 100G" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500">
             </div>
 
             <!-- Row 3: Protocol, Application, DSCP, Time -->
@@ -674,6 +712,43 @@
                   <label class="block text-slate-400 mb-1">End Date & Time (To):</label>
                   <input type="datetime-local" id="pat-end-datetime" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 outline-none focus:border-cyan-500 font-mono text-xs">
                 </div>
+              </div>
+            </div>
+
+            <!-- Multi-Logic Boolean Filter Builder Bar -->
+            <div class="col-span-1 md:col-span-2 lg:col-span-4 pt-2 border-t border-slate-800/80 space-y-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <button type="button" id="btn-toggle-logic-builder" onclick="togglePatLogicBuilder()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-cyan-500/30 text-xs font-bold flex items-center space-x-2 transition">
+                  <i class="fa-solid fa-diagram-next"></i>
+                  <span>Advanced Multi-Logic Filter Builder (AND / OR / NOT)</span>
+                  <span id="pat-logic-count-badge" class="hidden px-1.5 py-0.5 rounded-full bg-cyan-500/20 text-cyan-200 text-[10px] border border-cyan-500/40">0</span>
+                </button>
+                <span class="text-[11px] text-slate-500">Tip: separate multiple IPs/prefixes/devices/interfaces with commas; prefix with <code class="text-rose-300">!</code> to exclude.</span>
+              </div>
+
+              <div id="pat-logic-builder" class="hidden p-3.5 rounded-xl bg-slate-950/90 border border-cyan-500/30 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex items-center space-x-2">
+                    <span class="text-[11px] font-semibold text-slate-400">Combine Groups With:</span>
+                    <select id="pat-root-logic" onchange="onPatRootLogicChange(this.value)" class="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs font-bold text-cyan-300">
+                      <option value="AND" selected>ALL Groups (AND)</option>
+                      <option value="OR">ANY Group (OR)</option>
+                    </select>
+                    <button type="button" onclick="addPatLogicGroup()" class="px-2.5 py-1 rounded bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-bold">
+                      <i class="fa-solid fa-plus mr-1"></i>Add Logic Group
+                    </button>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1.5 text-[10px]">
+                    <span class="text-slate-500">Presets:</span>
+                    <button type="button" onclick="applyPatLogicPreset('multi_prefix_or')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">Multi-Prefix OR</button>
+                    <button type="button" onclick="applyPatLogicPreset('multi_dev_if')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">Multi-Device + Interface</button>
+                    <button type="button" onclick="applyPatLogicPreset('src_or_dst_ip')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">Src ↔ Dst IP</button>
+                    <button type="button" onclick="applyPatLogicPreset('exclude_prefix')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">Exclude Prefix</button>
+                    <button type="button" onclick="clearPatLogicGroups()" class="px-2 py-0.5 rounded bg-rose-950/50 hover:bg-rose-900/70 text-rose-300 border border-rose-800/50">Clear Logic</button>
+                  </div>
+                </div>
+                <div id="pat-logic-groups-container" class="space-y-2.5"></div>
+                <div id="pat-logic-preview" class="hidden p-2 rounded bg-black/50 border border-slate-800 font-mono text-[11px] text-emerald-400 break-words"></div>
               </div>
             </div>
           </div>
@@ -2062,22 +2137,43 @@
             <button onclick="queryRawFlows()" class="px-3 py-1 rounded bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold">Execute Query</button>
           </div>
 
-          <div class="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4">
-            <input type="text" id="filter-src-ip" placeholder="Source IP prefix (e.g. 10.0)" class="bg-slate-900 border border-slate-700 text-xs text-slate-200 rounded px-3 py-1.5 focus:border-cyan-500 outline-none">
-            <input type="text" id="filter-dst-ip" placeholder="Destination IP prefix (e.g. 8.8)" class="bg-slate-900 border border-slate-700 text-xs text-slate-200 rounded px-3 py-1.5 focus:border-cyan-500 outline-none">
-            <select id="filter-proto" class="bg-slate-900 border border-slate-700 text-xs text-slate-200 rounded px-3 py-1.5">
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 mb-3 text-xs">
+            <input type="text" id="filter-src-ip" placeholder="Source IP(s) / CIDR (comma, !excl)" class="bg-slate-900 border border-slate-700 text-slate-200 font-mono rounded px-3 py-1.5 focus:border-cyan-500 outline-none">
+            <input type="text" id="filter-dst-ip" placeholder="Dest IP(s) / CIDR (comma, !excl)" class="bg-slate-900 border border-slate-700 text-slate-200 font-mono rounded px-3 py-1.5 focus:border-cyan-500 outline-none">
+            <input type="text" id="filter-devices" placeholder="Device(s) (hostname / ID, comma)" class="bg-slate-900 border border-slate-700 text-slate-200 rounded px-3 py-1.5 focus:border-cyan-500 outline-none">
+            <input type="text" id="filter-interfaces" placeholder="Interface(s) / ifAlias (comma)" class="bg-slate-900 border border-slate-700 text-slate-200 rounded px-3 py-1.5 focus:border-cyan-500 outline-none">
+            <select id="filter-logic" class="bg-slate-900 border border-slate-700 text-cyan-300 font-semibold rounded px-3 py-1.5">
+              <option value="AND" selected>Match ALL Filters (AND)</option>
+              <option value="OR">Match ANY Filter (OR)</option>
+            </select>
+            <select id="filter-proto" class="bg-slate-900 border border-slate-700 text-slate-200 rounded px-3 py-1.5">
               <option value="">All Protocols</option>
               <option value="6">TCP (6)</option>
               <option value="17">UDP (17)</option>
               <option value="1">ICMP (1)</option>
+              <option value="58">ICMPv6 (58)</option>
             </select>
-            <select id="filter-dscp" class="bg-slate-900 border border-slate-700 text-xs text-slate-200 rounded px-3 py-1.5">
+            <select id="filter-dscp" class="bg-slate-900 border border-slate-700 text-slate-200 rounded px-3 py-1.5">
               <option value="">All DSCP Classes</option>
               <option value="0">CS0 (Best Effort)</option>
               <option value="46">EF (Voice 46)</option>
               <option value="34">AF41 (Video 34)</option>
               <option value="48">CS6 (Routing 48)</option>
             </select>
+            <div class="flex space-x-2">
+              <select id="filter-minutes" class="flex-1 bg-slate-900 border border-slate-700 text-slate-200 rounded px-2 py-1.5">
+                <option value="15">Last 15m</option>
+                <option value="60" selected>Last 1h</option>
+                <option value="360">Last 6h</option>
+                <option value="1440">Last 24h</option>
+              </select>
+              <select id="filter-limit" class="w-20 bg-slate-900 border border-slate-700 text-slate-200 rounded px-2 py-1.5">
+                <option value="50" selected>50</option>
+                <option value="100">100</option>
+                <option value="250">250</option>
+                <option value="500">500</option>
+              </select>
+            </div>
           </div>
 
           <div class="overflow-x-auto max-h-[500px] overflow-y-auto">
@@ -2086,6 +2182,7 @@
                 <tr class="text-slate-400 border-b border-slate-800">
                   <th class="pb-2">Timestamp</th>
                   <th class="pb-2">Exporter Router</th>
+                  <th class="pb-2">Interface</th>
                   <th class="pb-2">Source IP</th>
                   <th class="pb-2">Src ASN</th>
                   <th class="pb-2">Destination IP</th>
@@ -2099,7 +2196,7 @@
                 </tr>
               </thead>
               <tbody id="table-raw-flows" class="divide-y divide-slate-800/60 font-mono">
-                <tr><td colspan="12" class="py-4 text-center text-slate-500">Press "Execute Query" to load flows...</td></tr>
+                <tr><td colspan="13" class="py-4 text-center text-slate-500">Press "Execute Query" to load flows...</td></tr>
               </tbody>
             </table>
           </div>
@@ -3433,7 +3530,7 @@ interface 100GE1/0/1
   </div>
 
   <!-- Scripts -->
-  <script src="/static/js/charts.js?v=2.13.0"></script>
-  <script src="/static/js/app.js?v=2.13.0"></script>
+  <script src="/static/js/charts.js?v=2.14.0"></script>
+  <script src="/static/js/app.js?v=2.14.0"></script>
 </body>
 </html>
