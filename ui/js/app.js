@@ -4765,9 +4765,42 @@ async function loadFlowSpec() {
     const st = await stRes.json();
     const cfg = await cfgRes.json();
 
+    window.fsEngineEnabled = !!st.enabled;
+    window.fsAutoDryRun = !!st.auto_dry_run;
+    const statePill = document.getElementById('fs-engine-state-pill');
+    if (statePill) {
+      if (st.enabled) {
+        statePill.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-mono';
+        statePill.innerText = st.detection_active ? '● RUNNING' : '● STANDBY';
+      } else {
+        statePill.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40 font-mono';
+        statePill.innerText = '● STOPPED';
+      }
+    }
+    const engBtn = document.getElementById('btn-fs-toggle-engine');
+    if (engBtn) {
+      if (st.enabled) {
+        engBtn.className = 'px-3 py-2 rounded-lg bg-rose-600/80 hover:bg-rose-600 text-white text-xs font-bold flex items-center space-x-1.5 border border-rose-500/40 transition';
+        engBtn.innerHTML = '<i class="fa-solid fa-stop"></i><span>Stop FlowSpec</span>';
+      } else {
+        engBtn.className = 'px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center space-x-1.5 transition shadow-lg shadow-emerald-600/20';
+        engBtn.innerHTML = '<i class="fa-solid fa-play"></i><span>Start FlowSpec</span>';
+      }
+    }
+    const dryBtn = document.getElementById('btn-fs-toggle-autodry');
+    if (dryBtn) {
+      if (st.auto_dry_run && st.enabled) {
+        dryBtn.className = 'px-3 py-2 rounded-lg bg-cyan-600/30 hover:bg-cyan-600/40 text-cyan-200 text-xs font-bold flex items-center space-x-1.5 border border-cyan-500/50 transition';
+        dryBtn.innerHTML = '<i class="fa-solid fa-flask"></i><span>Auto DRY-RUN: ON</span>';
+      } else {
+        dryBtn.className = 'px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold flex items-center space-x-1.5 border border-slate-700 transition';
+        dryBtn.innerHTML = '<i class="fa-solid fa-flask"></i><span>Auto DRY-RUN: OFF</span>';
+      }
+    }
+
     const modeEl = document.getElementById('fs-global-mode');
     if (modeEl) modeEl.value = st.mode || 'DRY_RUN';
-    document.getElementById('fs-kpi-mode').innerText = st.mode || 'DRY_RUN';
+    document.getElementById('fs-kpi-mode').innerText = st.enabled ? (st.mode || 'DRY_RUN') : 'STOPPED';
     document.getElementById('fs-kpi-speaker').innerText = `AS${st.local_asn} · RID ${st.router_id} (${st.speaker_running ? 'UP' : 'DOWN'})`;
     document.getElementById('fs-kpi-active').innerText = `${st.active_rules} / ${st.max_active_rules}`;
     document.getElementById('fs-kpi-dryrun').innerText = `${st.dry_run_rules} dry-run · ${st.failed_rules} failed`;
@@ -4837,6 +4870,61 @@ async function changeFlowSpecMode(mode) {
     showToast(`FlowSpec mode set to ${mode}`, 'success');
     loadFlowSpec();
   } catch (e) { showToast('Failed to update FlowSpec mode', 'error'); }
+}
+
+async function toggleFlowSpecEngine() {
+  const isRunning = !!window.fsEngineEnabled;
+  if (isRunning && !confirm('Stop the FlowSpec engine and BGP speaker? (Existing active router rules will remain unless withdrawn manually.)')) {
+    return;
+  }
+  const url = isRunning ? '/api/v1/flowspec/stop' : '/api/v1/flowspec/start';
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { showToast(data.error || 'Action failed', 'error'); return; }
+    showToast(isRunning ? 'FlowSpec engine stopped' : 'FlowSpec engine started', 'success');
+    loadFlowSpec();
+  } catch (e) {
+    showToast('Failed to toggle FlowSpec engine', 'error');
+  }
+}
+
+async function toggleFlowSpecAutoDryRun() {
+  const nextVal = !(window.fsAutoDryRun && window.fsEngineEnabled);
+  try {
+    const res = await fetch('/api/v1/flowspec/auto-dry-run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: nextVal })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { showToast(data.error || 'Failed to toggle Auto DRY-RUN', 'error'); return; }
+    showToast(nextVal ? 'Auto DRY-RUN started (simulation only, no router push)' : 'Auto DRY-RUN stopped', 'success');
+    loadFlowSpec();
+  } catch (e) {
+    showToast('Failed to toggle Auto DRY-RUN', 'error');
+  }
+}
+
+async function clearFlowSpecHistory() {
+  if (!confirm('Clear all DRY_RUN, EXPIRED, WITHDRAWN, and FAILED FlowSpec rule history? (ACTIVE rules will not be touched.)')) return;
+  try {
+    const res = await fetch('/api/v1/flowspec/rules/clear-history', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ include_dry_run: true })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { showToast(data.error || 'Failed to clear history', 'error'); return; }
+    showToast(`Cleared ${data.removed_count || 0} historical/dry-run rule(s)`, 'success');
+    loadFlowSpec();
+  } catch (e) {
+    showToast('Failed to clear history', 'error');
+  }
 }
 
 async function saveFlowSpecGlobalConfig() {

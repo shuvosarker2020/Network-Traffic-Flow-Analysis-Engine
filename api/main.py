@@ -263,7 +263,10 @@ async def lifespan(app: FastAPI):
     await listener_mgr.start_listeners(config)
 
     # Start background ingestion, ticker, SNMP poller, FlowSpec speaker/worker, and report scheduler tasks
-    await flowspec_manager.start_bgp_speaker()
+    if flowspec_manager.get_status().get("enabled"):
+        await flowspec_manager.start_bgp_speaker()
+    else:
+        logger.info("FlowSpec engine is STOPPED by default. Start it anytime from FlowSpec & RTBH tab.")
     worker_task = asyncio.create_task(ingestion_worker())
     ticker_task = asyncio.create_task(live_traffic_ticker())
     scheduler_task = asyncio.create_task(report_scheduler.start())
@@ -1017,6 +1020,72 @@ async def flowspec_update_config(request: Request):
         return {"status": "SUCCESS", "config": updated}
     except ValueError as e:
         return JSONResponse(status_code=400, content={"error": str(e)})
+
+@app.post("/api/v1/flowspec/start")
+async def flowspec_start_engine(request: Request):
+    user = getattr(request.state, "user", None)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            body = {}
+    except Exception:
+        body = {}
+    try:
+        st = await flowspec_manager.start_engine_async(
+            mode=body.get("mode"),
+            auto_dry_run=body.get("auto_dry_run"),
+            actor=(user or {}).get("username", "admin"),
+        )
+        await broadcast_ws({"type": "FLOWSPEC_EVENT", "data": {"action": "STARTED", "status": st}}, unrestricted_only=True)
+        return {"status": "SUCCESS", "flowspec_status": st, "config": flowspec_manager.get_config()}
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+@app.post("/api/v1/flowspec/stop")
+async def flowspec_stop_engine(request: Request):
+    user = getattr(request.state, "user", None)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            body = {}
+    except Exception:
+        body = {}
+    st = await flowspec_manager.stop_engine_async(
+        withdraw_active=bool(body.get("withdraw_active", False)),
+        actor=(user or {}).get("username", "admin"),
+    )
+    await broadcast_ws({"type": "FLOWSPEC_EVENT", "data": {"action": "STOPPED", "status": st}}, unrestricted_only=True)
+    return {"status": "SUCCESS", "flowspec_status": st, "config": flowspec_manager.get_config()}
+
+@app.post("/api/v1/flowspec/auto-dry-run")
+async def flowspec_toggle_auto_dry_run(request: Request):
+    user = getattr(request.state, "user", None)
+    actor = (user or {}).get("username", "admin")
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    enable = bool(body.get("enabled", False))
+    if enable:
+        st = await flowspec_manager.start_engine_async(mode="DRY_RUN", auto_dry_run=True, actor=actor)
+    else:
+        flowspec_manager.update_config({"auto_dry_run": False}, actor=actor)
+        st = flowspec_manager.get_status()
+    await broadcast_ws({"type": "FLOWSPEC_EVENT", "data": {"action": "AUTO_DRY_RUN", "status": st}}, unrestricted_only=True)
+    return {"status": "SUCCESS", "flowspec_status": st}
+
+@app.post("/api/v1/flowspec/rules/clear-history")
+async def flowspec_clear_rule_history(request: Request):
+    user = getattr(request.state, "user", None)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    res = flowspec_manager.clear_rule_history(
+        include_dry_run=bool(body.get("include_dry_run", True)),
+        actor=(user or {}).get("username", "admin"),
+    )
+    return {"status": "SUCCESS", **res}
 
 @app.get("/api/v1/flowspec/peers")
 def flowspec_list_peers():

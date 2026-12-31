@@ -3,6 +3,16 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.15.2] - 2026-12-31
+
+### Added & Fixed
+- **FlowSpec Master Start/Stop, Auto DRY-RUN Toggle & Rule History Compaction (`mitigation/flowspec_manager.py`, `api/main.py`, `config/config.yaml`, `ui/`)**:
+  - Set safe default `flowspec.enabled: false` and `flowspec.auto_dry_run: false` in `config/config.yaml` so FlowSpec stays stopped until explicitly started by an administrator.
+  - Added `POST /api/v1/flowspec/start`, `POST /api/v1/flowspec/stop`, `POST /api/v1/flowspec/auto-dry-run`, and `POST /api/v1/flowspec/rules/clear-history` (all admin-only via RBAC middleware).
+  - Fixed unbounded `data/flowspec_rules.json` growth (e.g., 30 MB file from continuous `DRY_RUN` rules): stripped `vendor_configs` from persisted JSON (regenerated lazily in `list_rules()`), capped closed history at `MAX_HISTORY_RULES=200` and `DRY_RUN` at `max_active_rules`, auto-compacts legacy bloated files on startup, and throttled `auto_extend` disk writes to `>= 60s` deltas.
+  - Added **Start FlowSpec / Stop FlowSpec**, **Auto DRY-RUN: ON/OFF**, live **`● RUNNING` / `● STANDBY` / `● STOPPED`** pill, and **Clear History** button inside **FlowSpec & RTBH** (`#tab-flowspec`).
+  - Bumped static assets to `?v=2.15.2` and PWA cache to `aegisflow-pwa-v2.15.2`.
+
 ## [2.15.1] - 2026-12-31
 
 ### Added & Fixed

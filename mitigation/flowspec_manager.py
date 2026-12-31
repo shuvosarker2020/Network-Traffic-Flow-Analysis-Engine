@@ -31,6 +31,7 @@ logger = logging.getLogger("AegisFlow.FlowSpec")
 
 SECRET_PEER_FIELDS = ("bgp_md5_password", "ssh_password", "api_token")
 MAX_AUDIT_ENTRIES = 2000
+MAX_HISTORY_RULES = 200
 
 
 def _atomic_write_json(path: str, data: Any):
@@ -83,9 +84,13 @@ def _default_policy() -> Dict[str, Any]:
 
 def _default_config(app_config: Optional[dict] = None) -> Dict[str, Any]:
     fs = (app_config or {}).get("flowspec") or {}
+    raw_mode = str(fs.get("mode", "DRY_RUN")).upper()
+    mode = raw_mode if raw_mode in MITIGATION_MODES else "DRY_RUN"
+    default_enabled = True if mode in ("AUTO_MITIGATE", "MANUAL_APPROVAL") else False
     return {
-        "enabled": bool(fs.get("enabled", True)),
-        "mode": str(fs.get("mode", "DRY_RUN")).upper() if str(fs.get("mode", "DRY_RUN")).upper() in MITIGATION_MODES else "DRY_RUN",
+        "enabled": bool(fs.get("enabled", default_enabled)),
+        "auto_dry_run": bool(fs.get("auto_dry_run", False)),
+        "mode": mode,
         "scan_interval_seconds": max(5, min(120, int(fs.get("scan_interval_seconds", 15)))),
         "local_asn": int(fs.get("local_asn", 65001)),
         "router_id": str(fs.get("router_id", "127.0.0.1")),
@@ -157,6 +162,11 @@ class FlowSpecManager:
                     loaded = json.load(fh)
                 if isinstance(loaded, dict):
                     self.rules = loaded
+                    had_vendor_blobs = any(bool(r.get("vendor_configs")) for r in self.rules.values() if isinstance(r, dict))
+                    pruned = self._prune_rules_locked()
+                    if had_vendor_blobs or pruned > 0:
+                        self._save_rules()
+                        logger.info(f"Compacted FlowSpec rules file (pruned={pruned}, remaining={len(self.rules)}).")
             except Exception as exc:
                 logger.warning(f"Failed to load {self.rules_path}: {exc}")
         if os.path.exists(self.audit_path):
@@ -172,9 +182,45 @@ class FlowSpecManager:
         with self._lock:
             _atomic_write_json(self.config_path, self.data)
 
+    def _prune_rules_locked(self) -> int:
+        """Keeps live ACTIVE/PENDING rules untouched and caps closed/excess DRY_RUN history."""
+        max_dry = max(10, int(self.data.get("max_active_rules", 200)))
+        live_ids = set()
+        dry_items = []
+        hist_items = []
+        for rid, r in self.rules.items():
+            st = (r or {}).get("status", "")
+            if st in ("ACTIVE", "PENDING_APPROVAL"):
+                live_ids.add(rid)
+            elif st == "DRY_RUN":
+                dry_items.append((rid, int(r.get("created_at") or 0)))
+            else:
+                hist_items.append((rid, int(r.get("updated_at") or r.get("created_at") or 0)))
+
+        removed = 0
+        if len(dry_items) > max_dry:
+            dry_items.sort(key=lambda x: x[1], reverse=True)
+            for rid, _ in dry_items[max_dry:]:
+                self.rules.pop(rid, None)
+                removed += 1
+        if len(hist_items) > MAX_HISTORY_RULES:
+            hist_items.sort(key=lambda x: x[1], reverse=True)
+            for rid, _ in hist_items[MAX_HISTORY_RULES:]:
+                self.rules.pop(rid, None)
+                removed += 1
+        return removed
+
     def _save_rules(self):
         with self._lock:
-            _atomic_write_json(self.rules_path, self.rules)
+            self._prune_rules_locked()
+            slim_rules = {}
+            for rid, r in self.rules.items():
+                if not isinstance(r, dict):
+                    continue
+                rc = dict(r)
+                rc.pop("vendor_configs", None)
+                slim_rules[rid] = rc
+            _atomic_write_json(self.rules_path, slim_rules)
 
     def _save_audit(self):
         with self._lock:
@@ -231,7 +277,66 @@ class FlowSpecManager:
 
     def is_detection_enabled(self) -> bool:
         with self._lock:
-            return bool(self.data.get("enabled", True)) and self.data.get("mode", "DRY_RUN") != "DISABLED"
+            if not bool(self.data.get("enabled", False)):
+                return False
+            mode = str(self.data.get("mode", "DRY_RUN")).upper()
+            if mode == "DISABLED":
+                return False
+            if mode == "DRY_RUN":
+                return bool(self.data.get("auto_dry_run", False))
+            return True
+
+    async def start_engine_async(
+        self,
+        mode: Optional[str] = None,
+        auto_dry_run: Optional[bool] = None,
+        actor: str = "admin",
+    ) -> Dict[str, Any]:
+        with self._lock:
+            self.data["enabled"] = True
+            if mode is not None:
+                m_up = str(mode).upper()
+                if m_up not in MITIGATION_MODES:
+                    raise ValueError(f"Invalid mode '{m_up}'. Valid: {', '.join(MITIGATION_MODES)}")
+                self.data["mode"] = m_up
+            elif self.data.get("mode") == "DISABLED":
+                self.data["mode"] = "DRY_RUN"
+            if auto_dry_run is not None:
+                self.data["auto_dry_run"] = bool(auto_dry_run)
+            self._save_config()
+            peers_snap = [dict(p) for p in self.data.get("peers", [])]
+            local_cfg = self._local_bgp_cfg()
+        await self.bgp_speaker.start(peers_snap, local_cfg)
+        self._log_audit(actor, "ENGINE_STARTED", f"FlowSpec engine started (mode={self.data['mode']}, auto_dry_run={self.data.get('auto_dry_run', False)})")
+        return self.get_status()
+
+    async def stop_engine_async(self, withdraw_active: bool = False, actor: str = "admin") -> Dict[str, Any]:
+        withdrawn_count = 0
+        if withdraw_active:
+            wd = self.withdraw_all_rules(actor=actor, reason="ENGINE_STOPPED")
+            withdrawn_count = int(wd.get("withdrawn_count") or 0)
+        with self._lock:
+            self.data["enabled"] = False
+            self.data["auto_dry_run"] = False
+            self._save_config()
+        await self.bgp_speaker.stop()
+        self._log_audit(actor, "ENGINE_STOPPED", f"FlowSpec engine stopped (withdrawn={withdrawn_count})")
+        st = self.get_status()
+        st["withdrawn_count"] = withdrawn_count
+        return st
+
+    def clear_rule_history(self, include_dry_run: bool = True, actor: str = "admin") -> Dict[str, Any]:
+        """Removes EXPIRED/WITHDRAWN/FAILED (and optionally DRY_RUN) rules without touching ACTIVE rules."""
+        drop_states = {"EXPIRED", "WITHDRAWN", "FAILED"}
+        if include_dry_run:
+            drop_states.add("DRY_RUN")
+        with self._lock:
+            to_del = [rid for rid, r in self.rules.items() if (r or {}).get("status") in drop_states]
+            for rid in to_del:
+                self.rules.pop(rid, None)
+            self._save_rules()
+        self._log_audit(actor, "HISTORY_CLEARED", f"Cleared {len(to_del)} historical/dry-run FlowSpec rule(s)")
+        return {"removed_count": len(to_del)}
 
     # ---------------- Masking Helpers ----------------
 
@@ -325,6 +430,8 @@ class FlowSpecManager:
                 self.data["mode"] = mode
             if "enabled" in updates:
                 self.data["enabled"] = bool(updates["enabled"])
+            if "auto_dry_run" in updates:
+                self.data["auto_dry_run"] = bool(updates["auto_dry_run"])
             if "scan_interval_seconds" in updates:
                 self.data["scan_interval_seconds"] = max(5, min(120, int(updates["scan_interval_seconds"])))
             if "local_asn" in updates:
@@ -412,7 +519,9 @@ class FlowSpecManager:
             established = sum(1 for p in enabled_peers if states.get(p["peer_id"], {}).get("state") == "ESTABLISHED")
             ready_non_bgp = sum(1 for p in enabled_peers if p.get("transport") in ("exabgp_pipe", "gobgp_cli", "dry_run"))
             return {
-                "enabled": bool(self.data.get("enabled", True)),
+                "enabled": bool(self.data.get("enabled", False)),
+                "auto_dry_run": bool(self.data.get("auto_dry_run", False)),
+                "detection_active": self.is_detection_enabled(),
                 "mode": self.data.get("mode", "DRY_RUN"),
                 "speaker_running": self.bgp_speaker.is_running(),
                 "local_asn": self.data.get("local_asn", 65001),
@@ -645,12 +754,22 @@ class FlowSpecManager:
 
     def list_rules(self, status: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
         with self._lock:
+            local_asn = int(self.data.get("local_asn", 65001))
             items = list(self.rules.values())
             if status and status.upper() != "ALL":
                 wanted = status.upper()
                 items = [r for r in items if r.get("status") == wanted]
             items.sort(key=lambda x: x.get("created_at", 0), reverse=True)
-            return [dict(r) for r in items[:limit]]
+            out = []
+            for r in items[:limit]:
+                rc = dict(r)
+                if not rc.get("vendor_configs"):
+                    try:
+                        rc["vendor_configs"] = render_rule_all_vendors(rc, local_asn=local_asn)
+                    except Exception:
+                        rc["vendor_configs"] = {}
+                out.append(rc)
+            return out
 
     def get_mitigation_state_for_target(self, target_ip: str) -> Dict[str, Any]:
         """Returns current mitigation status for an attack card in the DDoS Radar."""
@@ -998,9 +1117,13 @@ class FlowSpecManager:
                 if existing_rule:
                     if auto_extend and existing_rule.get("status") in ("ACTIVE", "DRY_RUN"):
                         ttl = int(pol.get("ttl_minutes") or self.data.get("default_ttl_minutes", 15))
-                        existing_rule["expires_at"] = int(time.time()) + ttl * 60
-                        existing_rule["updated_at"] = int(time.time())
-                        self._save_rules()
+                        now_ts = int(time.time())
+                        new_exp = now_ts + ttl * 60
+                        old_exp = int(existing_rule.get("expires_at") or 0)
+                        if (new_exp - old_exp) >= 60:
+                            existing_rule["expires_at"] = new_exp
+                            existing_rule["updated_at"] = now_ts
+                            self._save_rules()
                     continue
 
             eff_mode = pol.get("mode_override") or global_mode

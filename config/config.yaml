@@ -71,7 +71,8 @@ simulation:
   live_ticker_enabled: false
 
 flowspec:
-  enabled: true
+  enabled: false
+  auto_dry_run: false
   mode: "DRY_RUN"            # DISABLED | DRY_RUN | MANUAL_APPROVAL | AUTO_MITIGATE
   scan_interval_seconds: 15
   local_asn: 65001
