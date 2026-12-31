@@ -678,7 +678,9 @@
                   <option value="360">Last 6 Hours</option>
                   <option value="1440">Last 24 Hours</option>
                   <option value="10080">Last 7 Days (1 Week)</option>
+                  <option value="21600">Last 15 Days</option>
                   <option value="43200">Last 30 Days (1 Month)</option>
+                  <option value="129600">Last 90 Days (3 Months)</option>
                   <option value="CUSTOM">📅 Select Custom Date Range...</option>
                 </select>
                 <button type="button" onclick="toggleCustomDatePicker()" class="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-semibold" title="Toggle Date Picker">
@@ -690,6 +692,7 @@
                 </button>
               </div>
               <div id="pat-query-status" class="hidden mt-1.5 text-[11px] font-mono flex items-center space-x-1.5"></div>
+              <div id="pat-retention-banner" class="hidden mt-1.5 px-2 py-1 rounded bg-slate-950/70 border border-slate-800 text-[10px] font-mono text-slate-400 flex items-center justify-between gap-2"></div>
             </div>
 
             <!-- Custom Date Range Bar (Collapsible or activated via 'CUSTOM') -->
@@ -703,7 +706,9 @@
                   <button type="button" onclick="setPatternDatePreset('today')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] border border-slate-700">Today</button>
                   <button type="button" onclick="setPatternDatePreset('yesterday')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] border border-slate-700">Yesterday</button>
                   <button type="button" onclick="setPatternDatePreset('last7d')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] border border-slate-700">Last 7D</button>
+                  <button type="button" onclick="setPatternDatePreset('last15d')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] border border-slate-700">Last 15D</button>
                   <button type="button" onclick="setPatternDatePreset('last30d')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] border border-slate-700">Last 30D</button>
+                  <button type="button" onclick="setPatternDatePreset('last90d')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] border border-slate-700">Last 90D</button>
                   <button type="button" onclick="clearPatternDatePreset()" class="px-2 py-0.5 rounded bg-rose-950/40 hover:bg-rose-900/60 text-rose-300 text-[11px] border border-rose-800/40">Clear Date</button>
                 </div>
               </div>
@@ -2549,12 +2554,20 @@
 
             <!-- Storage & Retention -->
             <div class="bg-slate-900/60 p-4 rounded-xl border border-slate-800 space-y-3">
-              <h4 class="font-bold text-emerald-300 uppercase tracking-wider text-[11px]">DuckDB Storage &amp; Retention</h4>
+              <h4 class="font-bold text-emerald-300 uppercase tracking-wider text-[11px]">DuckDB Storage &amp; 3-Tier Retention</h4>
               <div class="grid grid-cols-2 gap-3">
                 <div><label class="block text-slate-400 mb-1">DuckDB Threads</label><input id="cfg-db-threads" type="number" min="1" max="64" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"></div>
                 <div><label class="block text-slate-400 mb-1">Batch Size</label><input id="cfg-batch-size" type="number" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"></div>
                 <div><label class="block text-slate-400 mb-1">Raw Retention (Hours)</label><input id="cfg-raw-hours" type="number" min="1" max="168" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"></div>
-                <div><label class="block text-slate-400 mb-1">Rollup Retention (Days)</label><input id="cfg-agg-days" type="number" min="1" max="3650" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"></div>
+                <div><label class="block text-slate-400 mb-1">1-Min Rollup Retention (Days)</label><input id="cfg-agg-1m-days" type="number" min="1" max="90" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"></div>
+                <div class="col-span-2"><label class="block text-slate-400 mb-1">1-Hour History Retention (Days, up to 3650)</label><input id="cfg-agg-days" type="number" min="7" max="3650" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"></div>
+              </div>
+              <div class="p-2.5 rounded-lg bg-slate-950/80 border border-slate-800 space-y-2">
+                <div id="admin-retention-summary" class="text-[11px] font-mono text-slate-400">Loading stored retention tiers...</div>
+                <button type="button" id="btn-run-hourly-rollup" onclick="triggerManualHourlyRollup()" class="px-3 py-1.5 rounded bg-emerald-700/30 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/40 text-[11px] font-bold flex items-center space-x-1.5 transition">
+                  <i class="fa-solid fa-layer-group"></i>
+                  <span>Run Hourly Rollup Now</span>
+                </button>
               </div>
               <div>
                 <label class="block text-slate-400 mb-1">Default SNMPv2c RO Community (Auto-Discovered Routers)</label>
@@ -3791,7 +3804,7 @@ interface 100GE1/0/1
   </div>
 
   <!-- Scripts -->
-  <script src="/static/js/charts.js?v=2.15.2"></script>
-  <script src="/static/js/app.js?v=2.15.2"></script>
+  <script src="/static/js/charts.js?v=2.16.0"></script>
+  <script src="/static/js/app.js?v=2.16.0"></script>
 </body>
 </html>

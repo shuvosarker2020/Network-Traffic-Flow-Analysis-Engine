@@ -3,6 +3,28 @@
 All notable changes to **AegisFlow** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/) and conventional Git commit tracking (`feat:`, `fix:`, `docs:`, `deploy:`).
 
+## [2.16.0] - 2026-12-31
+
+### Added & Fixed
+- **3-Tier Pyramid Retention & Hourly Rollup Engine (`config/config.yaml`, `storage/duckdb_driver.py`, `api/main.py`)**:
+  - Added `agg_1m_retention_days: 7` under `storage:` to establish a 3-tier pyramid retention policy:
+    - **Tier 1 (`raw_flows`, `raw_retention_hours: 2`)**: Per-flow raw telemetry (Src/Dst IP, ports, TCP flags, DSCP).
+    - **Tier 2 (`flows_1m_agg` + `src_prefix_1m_agg`, `agg_1m_retention_days: 7`)**: 1-minute resolution for `<= 48h` queries.
+    - **Tier 3 (`flows_1h_agg` + `src_prefix_1h_agg`, `retention_days: 90`, configurable up to 3650d)**: 1-hour resolution (~60× smaller & faster) for 7d / 15d / 30d / 90d historical queries.
+  - Added chunked, idempotent `DuckDBStorageEngine.rollup_to_hourly(max_days_per_call=3)` (detecting un-rolled days by missing **hour**, newest first, releasing write locks between day chunks) and background `hourly_rollup_worker()` so existing 1-minute history rolls up automatically without stalling live UDP ingestion.
+  - Upgraded `prune_old_flows(raw_retention_hours=2, agg_1m_retention_days=7, agg_retention_days=90)` with a **zero-data-loss guard** that refuses to prune any 1-minute UTC day until that day exists in the corresponding 1-hour rollup table.
+  - Added `get_retention_stats()`, `GET /api/v1/system/retention-status` (available to authenticated users), and admin-only `POST /api/v1/system/run-rollup`.
+- **Sub-Second 7d / 15d / 30d / 90d Historical Query Routing (`analytics/pattern_engine.py`, `analytics/top_talkers.py`, `analytics/interface_analyzer.py`)**:
+  - Added smart `_select_agg_table()` routing `> 48h` queries to `flows_1h_agg` / `src_prefix_1h_agg` (with graceful fallback to 1-minute tables during backfill, and fallback to 1-hour tables for single historical days older than 7d).
+  - Enforced `bucket_sec >= 3600` / `interval_sec >= 3600` whenever reading hourly tables to prevent Mbps inflation.
+  - Eliminated redundant `raw_flows` scans (`sql_convs` and `sql_pfx_to_pfx`) in `analyze_pattern()` when `lightweight=True` or on `> 2h` rollup queries.
+  - Fixed `_build_dynamic_multiview()` to query `src_table` instead of hardcoded `flows_1m_agg`, and fixed `get_prefix_conversations()` to use `src_table` with accurate tier labels.
+- **UI Presets, Live Retention Status & Better Error Diagnostics (`ui/index.html`, `ui/js/app.js`, `ui/sw.js`)**:
+  - Added **Last 15 Days** (`21600`) and **Last 90 Days (3 Months)** (`129600`) presets to `#pat-time` and `Last 15D` / `Last 90D` buttons to custom date presets; replaced hardcoded `2026-10-xx` dates in `setPatternDatePreset()` with dynamic local browser dates.
+  - Added live `#pat-retention-banner` in Traffic Pattern Studio, `#cfg-agg-1m-days` input + `#admin-retention-summary` + **Run Hourly Rollup Now** button in Admin Config, and displayed active data tier (`1h Rollup` / `1m Rollup` / `Raw Flows`) after Pattern queries.
+  - Increased Pattern Studio request timeout from 60s to 120s and surfaced exact HTTP/error details instead of a generic timeout message.
+  - Bumped static assets to `?v=2.16.0` and PWA cache to `aegisflow-pwa-v2.16.0`.
+
 ## [2.15.2] - 2026-12-31
 
 ### Added & Fixed

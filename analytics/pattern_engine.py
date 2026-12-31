@@ -45,35 +45,106 @@ class TrafficPatternEngine:
     def __init__(self, storage: BaseStorageEngine):
         self.storage = storage
         self._anchor_cache = {"ts": 0.0, "val": None}
+        self._bounds_cache: Dict[str, tuple] = {}
 
-    def _has_agg_data(self, where_clause: str) -> bool:
-        """Checks if pre-aggregated 1-minute rollup rows exist for the filter."""
+    def _has_table_data(self, table: str, where_clause: str) -> bool:
+        """Checks if rows exist in the specified rollup table for the given filter."""
         try:
-            rows = self.storage.query(f"SELECT 1 AS ok FROM flows_1m_agg WHERE {where_clause} LIMIT 1;")
+            rows = self.storage.query(f"SELECT 1 AS ok FROM {table} WHERE {where_clause} LIMIT 1;")
             return bool(rows)
         except Exception:
             return False
 
+    def _has_agg_data(self, where_clause: str) -> bool:
+        """Checks if pre-aggregated 1-minute rollup rows exist for the filter."""
+        return self._has_table_data("flows_1m_agg", where_clause)
+
+    def _get_table_bounds(self, table: str) -> Tuple[Optional[datetime], Optional[datetime]]:
+        """Returns cached (min_ts, max_ts) naive UTC datetimes for a rollup table."""
+        now = time.time()
+        cached = self._bounds_cache.get(table)
+        if cached and (now - cached[0]) < 20.0:
+            return cached[1], cached[2]
+        min_dt, max_dt = None, None
+        try:
+            rows = self.storage.query(f"SELECT MIN(timestamp) AS mn, MAX(timestamp) AS mx FROM {table};")
+            if rows:
+                for key, target in (("mn", "min"), ("mx", "max")):
+                    raw = rows[0].get(key)
+                    dt_val = None
+                    if isinstance(raw, datetime):
+                        dt_val = raw.replace(tzinfo=None) if raw.tzinfo is not None else raw
+                    elif isinstance(raw, str):
+                        dt_val = datetime.fromisoformat(raw.replace("Z", "").replace(" ", "T"))
+                    if target == "min":
+                        min_dt = dt_val
+                    else:
+                        max_dt = dt_val
+        except Exception:
+            pass
+        self._bounds_cache[table] = (now, min_dt, max_dt)
+        return min_dt, max_dt
+
+    def _select_agg_table(
+        self,
+        duration_sec: int,
+        where_agg: str,
+        start_iso: str = "",
+        table_1m: str = "flows_1m_agg",
+        table_1h: str = "flows_1h_agg",
+    ) -> Optional[str]:
+        """
+        Smart 3-tier rollup table selector:
+        - >48h windows prefer 1-hour rollups (table_1h) when populated & covering the window
+          (~60x fewer rows & faster for 7d/15d/30d/90d queries).
+        - <=48h windows prefer 1-minute rollups (table_1m), falling back to 1-hour rollups
+          for older historical dates whose 1m rows have already been pruned.
+        """
+        if duration_sec > 172800:  # > 48 hours
+            if self._has_table_data(table_1h, where_agg):
+                h_min, _ = self._get_table_bounds(table_1h)
+                m_min, _ = self._get_table_bounds(table_1m)
+                req_start = self._parse_iso_to_utc_naive(start_iso) if start_iso else None
+                covers_window = False
+                if h_min is not None:
+                    if m_min is None or h_min <= m_min + timedelta(hours=24):
+                        covers_window = True
+                    elif req_start is not None and h_min <= req_start + timedelta(hours=24):
+                        covers_window = True
+                if covers_window:
+                    return table_1h
+            if self._has_table_data(table_1m, where_agg):
+                return table_1m
+            return None
+        else:
+            if self._has_table_data(table_1m, where_agg):
+                return table_1m
+            if self._has_table_data(table_1h, where_agg):
+                return table_1h
+            return None
+
     def _get_db_anchor_time(self) -> Optional[datetime]:
-        """Returns the maximum timestamp in raw_flows (cached 15s to avoid repeated full scans)."""
+        """Returns the maximum timestamp in raw_flows (falling back to rollup tables; cached 15s)."""
         import time as _time
         now = _time.time()
         if (now - self._anchor_cache["ts"]) < 15.0:
             return self._anchor_cache["val"]
-        try:
-            res = self.storage.query("SELECT MAX(timestamp) AS max_ts FROM raw_flows;")
-            if res and res[0].get("max_ts"):
-                ts = res[0]["max_ts"]
-                if isinstance(ts, datetime):
-                    val = ts
-                elif isinstance(ts, str):
-                    val = datetime.fromisoformat(ts.replace("Z", "").replace(" ", "T"))
-                else:
-                    val = None
-                self._anchor_cache = {"ts": now, "val": val}
-                return val
-        except Exception:
-            pass
+        for tbl in ("raw_flows", "flows_1m_agg", "flows_1h_agg"):
+            try:
+                res = self.storage.query(f"SELECT MAX(timestamp) AS max_ts FROM {tbl};")
+                if res and res[0].get("max_ts"):
+                    ts = res[0]["max_ts"]
+                    if isinstance(ts, datetime):
+                        val = ts.replace(tzinfo=None) if ts.tzinfo is not None else ts
+                    elif isinstance(ts, str):
+                        val = datetime.fromisoformat(ts.replace("Z", "").replace(" ", "T"))
+                    else:
+                        val = None
+                    if val is not None:
+                        self._anchor_cache = {"ts": now, "val": val}
+                        return val
+            except Exception:
+                pass
         self._anchor_cache = {"ts": now, "val": None}
         return None
 
@@ -280,10 +351,13 @@ class TrafficPatternEngine:
         time_clause, duration_sec, interval_sec, start_iso, end_iso = self.parse_time_bounds(criteria, default_minutes=minutes)
         has_host_filter = criteria_requires_raw_flows(criteria)
         where_agg = self.build_where_clause(criteria, minutes=minutes, use_agg=True)
-        use_agg = (not has_host_filter) and self._has_agg_data(where_agg)
+        selected_agg = None if has_host_filter else self._select_agg_table(duration_sec, where_agg, start_iso=start_iso)
+        use_agg = selected_agg is not None
         where_clause = where_agg if use_agg else self.build_where_clause(criteria, minutes=minutes, use_agg=False)
         where_raw = self.build_where_clause(criteria, minutes=minutes, use_agg=False)
-        src_table = "flows_1m_agg" if use_agg else "raw_flows"
+        src_table = selected_agg if use_agg else "raw_flows"
+        if src_table == "flows_1h_agg":
+            interval_sec = max(3600, interval_sec)
         flow_cnt_expr = "COALESCE(SUM(flow_count), 0)" if use_agg else "COUNT(*)"
         uniq_src_expr = "APPROX_COUNT_DISTINCT(src_as)" if use_agg else "APPROX_COUNT_DISTINCT(src_ip)"
         uniq_dst_expr = "APPROX_COUNT_DISTINCT(dst_prefix24)" if use_agg else "APPROX_COUNT_DISTINCT(dst_ip)"
@@ -339,32 +413,34 @@ class TrafficPatternEngine:
         """
         top_asns = self.storage.query(sql_asns)
 
-        # 4. Top IP Talker Conversations (bounded Top-N CTE prevents multi-GB DuckDB spill)
-        sql_convs = f"""
-        WITH top_raw AS (
-            SELECT
+        # 4. Top IP Talker Conversations (skipped in lightweight Pattern Studio mode or >2h rollup windows)
+        top_conversations = []
+        if not lightweight and not (use_agg and duration_sec > 7200):
+            sql_convs = f"""
+            WITH top_raw AS (
+                SELECT
+                    src_ip, src_country, src_as_name,
+                    dst_ip, dst_country, dst_as_name,
+                    application, protocol, dst_port, flow_direction,
+                    bytes, packets
+                FROM raw_flows
+                WHERE {where_raw}
+                ORDER BY bytes DESC
+                LIMIT 50000
+            )
+            SELECT 
                 src_ip, src_country, src_as_name,
                 dst_ip, dst_country, dst_as_name,
                 application, protocol, dst_port, flow_direction,
-                bytes, packets
-            FROM raw_flows
-            WHERE {where_raw}
+                SUM(bytes) AS bytes,
+                ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
+                SUM(packets) AS packets
+            FROM top_raw
+            GROUP BY src_ip, src_country, src_as_name, dst_ip, dst_country, dst_as_name, application, protocol, dst_port, flow_direction
             ORDER BY bytes DESC
-            LIMIT 50000
-        )
-        SELECT 
-            src_ip, src_country, src_as_name,
-            dst_ip, dst_country, dst_as_name,
-            application, protocol, dst_port, flow_direction,
-            SUM(bytes) AS bytes,
-            ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
-            SUM(packets) AS packets
-        FROM top_raw
-        GROUP BY src_ip, src_country, src_as_name, dst_ip, dst_country, dst_as_name, application, protocol, dst_port, flow_direction
-        ORDER BY bytes DESC
-        LIMIT 12;
-        """
-        top_conversations = self.storage.query(sql_convs)
+            LIMIT 12;
+            """
+            top_conversations = self.storage.query(sql_convs)
 
         # 5. Interface Utilization in this pattern (enriched with SNMP descriptions & capacity)
         sql_interfaces = f"""
@@ -414,28 +490,30 @@ class TrafficPatternEngine:
             iface["snmp_in_mbps"] = snmp_in_mbps
             iface["snmp_out_mbps"] = float(meta.get("snmp_out_mbps") or 0.0)
 
-        # 5b. Prefix-to-Prefix (/24 IPv4, /48 IPv6) bounded Top-N Matrix
-        sql_pfx_to_pfx = f"""
-        WITH top_raw AS (
-            SELECT src_ip, dst_ip, bytes, packets
-            FROM raw_flows
-            WHERE {where_raw}
+        # 5b. Prefix-to-Prefix (/24 IPv4, /48 IPv6) bounded Top-N Matrix (skipped beyond 2h raw retention on rollups)
+        top_prefix_to_prefix = []
+        if not (use_agg and duration_sec > 7200):
+            sql_pfx_to_pfx = f"""
+            WITH top_raw AS (
+                SELECT src_ip, dst_ip, bytes, packets
+                FROM raw_flows
+                WHERE {where_raw}
+                ORDER BY bytes DESC
+                LIMIT 50000
+            )
+            SELECT
+                ip_prefix_default(src_ip) AS src_prefix,
+                ip_prefix_default(dst_ip) AS dst_prefix,
+                SUM(bytes) AS bytes,
+                ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
+                SUM(packets) AS packets,
+                COUNT(*) AS flow_count
+            FROM top_raw
+            GROUP BY src_prefix, dst_prefix
             ORDER BY bytes DESC
-            LIMIT 50000
-        )
-        SELECT
-            ip_prefix_default(src_ip) AS src_prefix,
-            ip_prefix_default(dst_ip) AS dst_prefix,
-            SUM(bytes) AS bytes,
-            ROUND(SUM(bytes) * 8.0 / ({duration_sec} * 1000000.0), 2) AS mbps,
-            SUM(packets) AS packets,
-            COUNT(*) AS flow_count
-        FROM top_raw
-        GROUP BY src_prefix, dst_prefix
-        ORDER BY bytes DESC
-        LIMIT 35;
-        """
-        top_prefix_to_prefix = self.storage.query(sql_pfx_to_pfx)
+            LIMIT 35;
+            """
+            top_prefix_to_prefix = self.storage.query(sql_pfx_to_pfx)
 
         # 5c. Prefix -> Interface -> Device Matrix (uses flows_1m_agg fast path when available)
         dst_p24_col = "dst_prefix24" if use_agg else "ip_prefix_default(dst_ip)"
@@ -525,6 +603,7 @@ class TrafficPatternEngine:
             "duration_sec": duration_sec,
             "start_time": start_iso,
             "end_time": end_iso,
+            "data_source": src_table,
             "summary": summary,
             "timeseries": timeseries,
             "top_asns": top_asns,
@@ -1106,9 +1185,12 @@ class TrafficPatternEngine:
         is_host_mask = (req_mask == 32 or all_dst_tokens_are_host(criteria))
         has_host_filter = criteria_requires_raw_flows(criteria)
         where_agg = self.build_where_clause(criteria, minutes=minutes, use_agg=True)
-        use_agg = (not is_host_mask) and (not has_host_filter) and self._has_agg_data(where_agg)
+        selected_agg = None if (is_host_mask or has_host_filter) else self._select_agg_table(duration_sec, where_agg, start_iso=start_iso)
+        use_agg = selected_agg is not None
         where_clause = where_agg if use_agg else self.build_where_clause(criteria, minutes=minutes, use_agg=False)
-        src_table = "flows_1m_agg" if use_agg else "raw_flows"
+        src_table = selected_agg if use_agg else "raw_flows"
+        if src_table == "flows_1h_agg":
+            interval_sec = max(3600, interval_sec)
         flow_cnt_expr = "COALESCE(SUM(flow_count), 0)" if use_agg else "COUNT(*)"
 
         if is_host_mask:
@@ -1337,9 +1419,9 @@ class TrafficPatternEngine:
                 else meta["if_label"]
             )
 
-        # Build bounded source SQL (flows_1m_agg is already ~57x pre-aggregated; raw fallback bounds per device)
+        # Build bounded source SQL (rollup tables are already pre-aggregated; raw fallback bounds per device)
         if use_agg:
-            flows_source_sql = "flows_1m_agg"
+            flows_source_sql = src_table
             flows_where_sql = f"WHERE {where_clause}"
         else:
             top_devs = sorted(dev_totals.items(), key=lambda x: x[1], reverse=True)[:12]
@@ -1823,13 +1905,15 @@ class TrafficPatternEngine:
             reverse=True,
         )[:20]
 
-        # Timeseries from DuckDB
-        interval_sec = 60 if minutes <= 120 else 300
+        # Timeseries from DuckDB (use hourly-safe bucket when reading flows_1h_agg)
+        ts_interval_sec = 3600 if src_table == "flows_1h_agg" else (60 if duration_sec <= 7200 else (300 if duration_sec <= 86400 else 1800))
+        if src_table == "flows_1h_agg":
+            ts_interval_sec = max(3600, interval_sec)
         sql_timeseries = f"""
         SELECT 
-            time_bucket(INTERVAL '{interval_sec} SECOND', timestamp) AS time_point,
-            ROUND(SUM(bytes) * 8.0 / ({interval_sec} * 1000000.0), 2) AS mbps,
-            ROUND(SUM(packets) * 1.0 / {interval_sec}, 0) AS pps
+            time_bucket(INTERVAL '{ts_interval_sec} SECOND', timestamp) AS time_point,
+            ROUND(SUM(bytes) * 8.0 / ({ts_interval_sec} * 1000000.0), 2) AS mbps,
+            ROUND(SUM(packets) * 1.0 / {ts_interval_sec}, 0) AS pps
         FROM {src_table}
         WHERE {where_clause}
         GROUP BY time_point
@@ -1848,6 +1932,7 @@ class TrafficPatternEngine:
         return {
             "view_name": "Filtered Dynamic Traffic Pattern Flow",
             "preset_id": "DYNAMIC",
+            "data_source": src_table,
             "stages": ["Source ASN / Entity", "Router / Switch", "Interface (ifAlias)", "Destination Prefix"],
             "summary": {
                 "total_mbps": total_mbps,
@@ -2070,16 +2155,20 @@ class TrafficPatternEngine:
                     agg_clause = f"(strpos(dst_prefix24, ':') > 0 AND ipv6_hex32(split_part(dst_prefix24, '/', 1)) BETWEEN '{start_i:032x}' AND '{end_i:032x}')"
             if agg_clause:
                 cand_where = f"{base_where_agg} AND {agg_clause}"
-                if self._has_agg_data(cand_where):
+                sel_tbl = self._select_agg_table(duration_sec, cand_where, start_iso=start_iso)
+                if sel_tbl:
                     use_agg = True
                     active_where = cand_where
+                    src_table = sel_tbl
 
         if not use_agg:
             raw_criteria = dict(criteria)
             raw_criteria["dst_prefix"] = subnet
             active_where = self.build_where_clause(raw_criteria, minutes=minutes, use_agg=False)
+            src_table = "raw_flows"
 
-        src_table = "flows_1m_agg" if use_agg else "raw_flows"
+        if src_table == "flows_1h_agg":
+            bucket_sec = max(3600, bucket_sec)
         cnt_expr = "COALESCE(SUM(flow_count), 0)" if use_agg else "COUNT(*)"
 
         sql_ts = f"""
@@ -2362,11 +2451,7 @@ class TrafficPatternEngine:
         return per_pfx, common
 
     def _has_src_agg_data(self, where_clause: str) -> bool:
-        try:
-            rows = self.storage.query(f"SELECT 1 AS ok FROM src_prefix_1m_agg WHERE {where_clause} LIMIT 1;")
-            return bool(rows)
-        except Exception:
-            return False
+        return self._has_table_data("src_prefix_1m_agg", where_clause)
 
     @staticmethod
     def _scope_allows_src_agg(user_scope: Optional[Dict[str, Any]]) -> bool:
@@ -2433,15 +2518,16 @@ class TrafficPatternEngine:
             )
             if agg_pfxs:
                 cand_where = " AND ".join(agg_common + ["(" + " OR ".join(agg_pfxs) + ")"])
-                if self._has_agg_data(cand_where):
+                sel_tbl = self._select_agg_table(duration_sec, cand_where, start_iso=start_iso, table_1m="flows_1m_agg", table_1h="flows_1h_agg")
+                if sel_tbl:
                     use_agg = True
-                    src_table = "flows_1m_agg"
+                    src_table = sel_tbl
         elif (
             eff_dir == "src"
             and self._scope_allows_src_agg(user_scope)
             and all(self._prefix_to_col_agg_clause(p, "src_prefix24") is not None for p in norm_prefixes)
         ):
-            # Prefer raw_flows when present; fall back to 90-day src_prefix_1m_agg when raw window rotated out
+            # Prefer raw_flows when present; fall back to 90-day src_prefix_1m_agg / src_prefix_1h_agg
             raw_pfxs_chk, raw_common_chk = self._build_prefix_where_parts(
                 norm_prefixes, eff_dir, False, time_clause, device_ids, interfaces, user_scope
             )
@@ -2457,11 +2543,17 @@ class TrafficPatternEngine:
                 )
                 if s_pfxs:
                     s_where = " AND ".join(s_common + ["(" + " OR ".join(s_pfxs) + ")"])
-                    if self._has_src_agg_data(s_where):
+                    sel_src_tbl = self._select_agg_table(
+                        duration_sec, s_where, start_iso=start_iso,
+                        table_1m="src_prefix_1m_agg", table_1h="src_prefix_1h_agg"
+                    )
+                    if sel_src_tbl:
                         use_agg = True
-                        src_table = "src_prefix_1m_agg"
+                        src_table = sel_src_tbl
                         agg_col = "src_prefix24"
 
+        if src_table in ("flows_1h_agg", "src_prefix_1h_agg"):
+            bucket_sec = max(3600, bucket_sec)
         cnt_expr = "COALESCE(SUM(flow_count), 0)" if use_agg else "COUNT(*)"
         per_pfx_sql, common_clauses = self._build_prefix_where_parts(
             norm_prefixes, eff_dir, use_agg, time_clause, device_ids, interfaces, user_scope, agg_col=agg_col
@@ -2649,14 +2741,16 @@ class TrafficPatternEngine:
                     norm_prefixes, eff_dir, True, time_clause, device_ids, interfaces, user_scope
                 )
                 agg_where = " AND ".join(agg_common + ["(" + " OR ".join(agg_pfxs) + ")"])
-                if self._has_agg_data(agg_where):
+                sel_tbl = self._select_agg_table(duration_sec, agg_where, start_iso=start_iso, table_1m="flows_1m_agg", table_1h="flows_1h_agg")
+                if sel_tbl:
                     use_agg = True
                     active_where = agg_where
-                    src_table = "flows_1m_agg"
-                    chk_agg = self.storage.query(f"SELECT COALESCE(SUM(bytes), 0) AS tb, COALESCE(EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp))), 0) AS span FROM flows_1m_agg WHERE {agg_where};")
+                    src_table = sel_tbl
+                    chk_agg = self.storage.query(f"SELECT COALESCE(SUM(bytes), 0) AS tb, COALESCE(EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp))), 0) AS span FROM {src_table} WHERE {agg_where};")
                     total_bytes = int((chk_agg[0].get("tb") if chk_agg else 0) or 0)
                     span_sec = max(60.0, float((chk_agg[0].get("span") if chk_agg else 0) or duration_sec))
-                    note = "Raw IP-level flows rotated out for this historical date; showing 1-minute rollup conversations."
+                    tier_lbl = "1-hour rollup" if src_table == "flows_1h_agg" else "1-minute rollup"
+                    note = f"Raw IP-level flows rotated out for this historical date; showing {tier_lbl} conversations."
 
         if not use_agg:
             active_where = raw_where
@@ -2737,7 +2831,7 @@ class TrafficPatternEngine:
                 SUM(bytes) AS bytes,
                 SUM(packets) AS packets,
                 COALESCE(SUM(flow_count), 0) AS flows
-            FROM flows_1m_agg
+            FROM {src_table}
             WHERE {active_where}
             GROUP BY src_as, dst_prefix24, device_id, COALESCE(NULLIF(in_ifindex, 0), out_ifindex, 0)
             ORDER BY bytes DESC

@@ -12,12 +12,29 @@ class InterfaceAnalyzer:
     def __init__(self, storage: BaseStorageEngine):
         self.storage = storage
 
-    def _has_agg(self, minutes: int) -> bool:
+    def _select_table(self, minutes: int) -> str:
+        cutoff = utc_cutoff_sql(minutes=minutes)
+        if minutes > 2880:
+            try:
+                if self.storage.query(f"SELECT 1 AS ok FROM flows_1h_agg WHERE timestamp >= {cutoff} LIMIT 1;"):
+                    return "flows_1h_agg"
+            except Exception:
+                pass
         try:
-            rows = self.storage.query(f"SELECT 1 AS ok FROM flows_1m_agg WHERE timestamp >= {utc_cutoff_sql(minutes=minutes)} LIMIT 1;")
-            return bool(rows)
+            if self.storage.query(f"SELECT 1 AS ok FROM flows_1m_agg WHERE timestamp >= {cutoff} LIMIT 1;"):
+                return "flows_1m_agg"
         except Exception:
-            return False
+            pass
+        if minutes <= 2880:
+            try:
+                if self.storage.query(f"SELECT 1 AS ok FROM flows_1h_agg WHERE timestamp >= {cutoff} LIMIT 1;"):
+                    return "flows_1h_agg"
+            except Exception:
+                pass
+        return "raw_flows"
+
+    def _has_agg(self, minutes: int) -> bool:
+        return self._select_table(minutes) != "raw_flows"
 
     def get_interface_utilization(
         self,
@@ -32,8 +49,8 @@ class InterfaceAnalyzer:
         Calculates interface-level (IN / OUT) utilization against provisioned bandwidth capacity,
         enriched with SNMP interface descriptions (ifAlias) and true SNMP 64-bit hardware counter rates.
         """
-        use_agg = (not scope_requires_raw_flows(user_scope)) and self._has_agg(minutes)
-        src_table = "flows_1m_agg" if use_agg else "raw_flows"
+        src_table = "raw_flows" if scope_requires_raw_flows(user_scope) else self._select_table(minutes)
+        use_agg = src_table != "raw_flows"
         where_parts = [f"timestamp >= {utc_cutoff_sql(minutes=minutes)}"]
         scope_sql = build_user_scope_sql(user_scope, use_agg=use_agg)
         if scope_sql:
@@ -371,8 +388,8 @@ class InterfaceAnalyzer:
 
     def get_site_to_site_traffic(self, minutes: int = 60) -> List[Dict[str, Any]]:
         """Traffic matrix between physical data centers, branches, and cloud locations."""
-        use_agg = self._has_agg(minutes)
-        src_table = "flows_1m_agg" if use_agg else "raw_flows"
+        src_table = self._select_table(minutes)
+        use_agg = src_table != "raw_flows"
         cnt_expr = "COALESCE(SUM(flow_count), 0)" if use_agg else "COUNT(*)"
         sql = f"""
         SELECT 

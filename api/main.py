@@ -201,21 +201,55 @@ async def snmp_polling_worker():
             await asyncio.sleep(15)
 
 async def retention_worker():
-    """Periodically trims raw_flows beyond raw_retention_hours while keeping 1m rollups."""
+    """Periodically trims raw_flows beyond raw_retention_hours and 1m rollups beyond agg_1m_retention_days (only after hourly rollup)."""
     await asyncio.sleep(60)
     while True:
         try:
             if hasattr(storage, "prune_old_flows"):
-                raw_hrs = int(config.get("storage", {}).get("raw_retention_hours", 2))
-                agg_days = int(config.get("storage", {}).get("retention_days", 90))
+                s_cfg = config.get("storage", {})
+                raw_hrs = int(s_cfg.get("raw_retention_hours", 2))
+                agg_1m_days = int(s_cfg.get("agg_1m_retention_days", 7))
+                agg_days = int(s_cfg.get("retention_days", 90))
                 loop = asyncio.get_running_loop()
-                await loop.run_in_executor(_ingest_executor, storage.prune_old_flows, raw_hrs, agg_days)
+                await loop.run_in_executor(
+                    _ingest_executor, storage.prune_old_flows, raw_hrs, agg_1m_days, agg_days
+                )
             await asyncio.sleep(1800)
         except asyncio.CancelledError:
             break
         except Exception as e:
             logger.debug(f"Retention worker error: {e}")
             await asyncio.sleep(1800)
+
+async def hourly_rollup_worker():
+    """Incrementally backfills historical 1m rollups into 1h rollups and refreshes recent hours every 10m."""
+    await asyncio.sleep(20)
+    backfill_done = False
+    while True:
+        try:
+            if hasattr(storage, "rollup_to_hourly"):
+                loop = asyncio.get_running_loop()
+                res = await loop.run_in_executor(_ingest_executor, storage.rollup_to_hourly, 2)
+                rem = int(res.get("remaining_unrolled_days") or 0) if isinstance(res, dict) else 0
+                if res and res.get("days_backfilled", 0) > 0:
+                    logger.info(
+                        f"Hourly rollup complete: backfilled={res.get('days_backfilled')}d, "
+                        f"remaining={rem}d, elapsed={res.get('elapsed_sec')}s"
+                    )
+                    _ttl_clear()
+                if rem > 0 and res.get("status") == "OK":
+                    backfill_done = False
+                    await asyncio.sleep(5)
+                    continue
+                if not backfill_done and rem == 0:
+                    backfill_done = True
+                    logger.info("Hourly rollup backfill caught up with all historical days.")
+            await asyncio.sleep(600)
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.debug(f"Hourly rollup worker error: {e}")
+            await asyncio.sleep(600)
 
 async def flowspec_detection_worker():
     """Continuously scans for DDoS attacks, enforces FlowSpec TTL withdrawals, and triggers policy actions."""
@@ -273,6 +307,7 @@ async def lifespan(app: FastAPI):
     attack_task = asyncio.create_task(attack_campaign_worker())
     snmp_task = asyncio.create_task(snmp_polling_worker())
     retention_task = asyncio.create_task(retention_worker())
+    rollup_task = asyncio.create_task(hourly_rollup_worker())
     flowspec_task = asyncio.create_task(flowspec_detection_worker())
 
     yield
@@ -286,6 +321,7 @@ async def lifespan(app: FastAPI):
     attack_task.cancel()
     snmp_task.cancel()
     retention_task.cancel()
+    rollup_task.cancel()
     flowspec_task.cancel()
     await flowspec_manager.stop_bgp_speaker()
     storage.close()
@@ -413,7 +449,7 @@ async def auth_rbac_middleware(request: Request, call_next):
         # Admin-only paths and all state-modifying actions
         is_admin_only = (
             path.startswith("/api/v1/admin/")
-            or path.startswith("/api/v1/system/")
+            or (path.startswith("/api/v1/system/") and not (path == "/api/v1/system/retention-status" and method == "GET"))
             or path.startswith("/api/v1/simulate/")
             or (path.startswith("/api/v1/devices") and method != "GET")
             or (path.startswith("/api/v1/upstreams") and method != "GET")
@@ -641,6 +677,40 @@ def get_system_health():
         "service": "AegisFlow",
         "timestamp": int(time.time()),
         "ingest_queue_size": ingest_queue.qsize(),
+    }
+
+@app.get("/api/v1/system/retention-status")
+def get_retention_status():
+    """Returns configured 3-tier pyramid retention policy and live stored coverage across tiers."""
+    s_cfg = config.get("storage", {})
+    policy = {
+        "raw_retention_hours": int(s_cfg.get("raw_retention_hours", 2)),
+        "agg_1m_retention_days": int(s_cfg.get("agg_1m_retention_days", 7)),
+        "retention_days": int(s_cfg.get("retention_days", 90)),
+    }
+    stats = _ttl_get(
+        "system:retention-stats",
+        15.0,
+        lambda: storage.get_retention_stats() if hasattr(storage, "get_retention_stats") else {"tables": {}, "unrolled_days": 0, "db_size_mb": 0.0},
+    )
+    return {
+        "policy": policy,
+        "stats": stats,
+    }
+
+@app.post("/api/v1/system/run-rollup")
+async def trigger_hourly_rollup():
+    """Admin-only: immediately runs up to 5 days of incremental 1m -> 1h rollup backfill."""
+    if not hasattr(storage, "rollup_to_hourly"):
+        return JSONResponse(status_code=400, content={"error": "Storage engine does not support hourly rollups"})
+    loop = asyncio.get_running_loop()
+    result = await loop.run_in_executor(_ingest_executor, storage.rollup_to_hourly, 5)
+    _ttl_clear()
+    stats = storage.get_retention_stats() if hasattr(storage, "get_retention_stats") else {}
+    return {
+        "status": result.get("status", "OK"),
+        "rollup": result,
+        "stats": stats,
     }
 
 @app.post("/api/v1/system/clear-data")

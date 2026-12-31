@@ -371,6 +371,51 @@ class DuckDBStorageEngine(BaseStorageEngine):
             );
             """)
 
+            # 7. 1-Hour Pre-Aggregated Rollup Tables (~60x smaller & faster for 7d/15d/30d/90d queries)
+            self.con.execute("""
+            CREATE TABLE IF NOT EXISTS flows_1h_agg (
+                timestamp TIMESTAMP,
+                device_id VARCHAR,
+                device_name VARCHAR,
+                vendor VARCHAR,
+                site VARCHAR,
+                in_ifindex INTEGER,
+                in_if_name VARCHAR,
+                out_ifindex INTEGER,
+                out_if_name VARCHAR,
+                src_as BIGINT,
+                src_as_name VARCHAR,
+                dst_as BIGINT,
+                dst_as_name VARCHAR,
+                dst_as_category VARCHAR,
+                src_country VARCHAR,
+                dst_country VARCHAR,
+                dst_cloud VARCHAR,
+                dst_prefix24 VARCHAR,
+                application VARCHAR,
+                app_category VARCHAR,
+                flow_direction VARCHAR,
+                upstream_provider VARCHAR,
+                service_name VARCHAR,
+                packets BIGINT,
+                bytes BIGINT,
+                flow_count BIGINT
+            );
+            """)
+
+            self.con.execute("""
+            CREATE TABLE IF NOT EXISTS src_prefix_1h_agg (
+                timestamp TIMESTAMP,
+                device_id VARCHAR,
+                in_ifindex INTEGER,
+                out_ifindex INTEGER,
+                src_prefix24 VARCHAR,
+                packets BIGINT,
+                bytes BIGINT,
+                flow_count BIGINT
+            );
+            """)
+
     def insert_flows(self, records: List[Dict[str, Any]]) -> int:
         if not records:
             return 0
@@ -645,32 +690,360 @@ class DuckDBStorageEngine(BaseStorageEngine):
                 except Exception:
                     pass
 
-    def prune_old_flows(self, raw_retention_hours: int = 2, agg_retention_days: int = 90) -> Dict[str, Any]:
-        """Trims aged raw_flows & rollup rows and checkpoints WAL only when rows were deleted."""
+    def _rollup_window_locked(self, cur, start_ts_str: str, end_ts_str: str) -> None:
+        """Idempotently aggregates [start_ts_str, end_ts_str) from 1m tables into 1h tables (caller holds write_lock)."""
+        cur.execute(
+            f"DELETE FROM flows_1h_agg WHERE timestamp >= TIMESTAMP '{start_ts_str}' AND timestamp < TIMESTAMP '{end_ts_str}';"
+        )
+        cur.execute(f"""
+            INSERT INTO flows_1h_agg (
+                timestamp, device_id, device_name, vendor, site,
+                in_ifindex, in_if_name, out_ifindex, out_if_name,
+                src_as, src_as_name, dst_as, dst_as_name, dst_as_category,
+                src_country, dst_country, dst_cloud, dst_prefix24,
+                application, app_category, flow_direction,
+                upstream_provider, service_name,
+                packets, bytes, flow_count
+            )
+            SELECT
+                date_trunc('hour', timestamp) AS timestamp,
+                device_id,
+                MAX(device_name),
+                MAX(vendor),
+                MAX(site),
+                in_ifindex,
+                MAX(in_if_name),
+                out_ifindex,
+                MAX(out_if_name),
+                src_as,
+                MAX(src_as_name),
+                dst_as,
+                MAX(dst_as_name),
+                MAX(dst_as_category),
+                MAX(src_country),
+                MAX(dst_country),
+                MAX(dst_cloud),
+                dst_prefix24,
+                application,
+                MAX(app_category),
+                flow_direction,
+                MAX(upstream_provider),
+                MAX(service_name),
+                SUM(packets),
+                SUM(bytes),
+                SUM(flow_count)
+            FROM flows_1m_agg
+            WHERE timestamp >= TIMESTAMP '{start_ts_str}' AND timestamp < TIMESTAMP '{end_ts_str}'
+            GROUP BY
+                date_trunc('hour', timestamp),
+                device_id, in_ifindex, out_ifindex,
+                src_as, dst_as, dst_prefix24, application, flow_direction;
+        """)
+
+        cur.execute(
+            f"DELETE FROM src_prefix_1h_agg WHERE timestamp >= TIMESTAMP '{start_ts_str}' AND timestamp < TIMESTAMP '{end_ts_str}';"
+        )
+        cur.execute(f"""
+            INSERT INTO src_prefix_1h_agg (
+                timestamp, device_id, in_ifindex, out_ifindex, src_prefix24,
+                packets, bytes, flow_count
+            )
+            SELECT
+                date_trunc('hour', timestamp) AS timestamp,
+                device_id,
+                in_ifindex,
+                out_ifindex,
+                src_prefix24,
+                SUM(packets),
+                SUM(bytes),
+                SUM(flow_count)
+            FROM src_prefix_1m_agg
+            WHERE timestamp >= TIMESTAMP '{start_ts_str}' AND timestamp < TIMESTAMP '{end_ts_str}'
+            GROUP BY
+                date_trunc('hour', timestamp),
+                device_id, in_ifindex, out_ifindex, src_prefix24;
+        """)
+
+    def rollup_to_hourly(self, max_days_per_call: int = 3) -> Dict[str, Any]:
+        """
+        Incrementally rolls up flows_1m_agg & src_prefix_1m_agg into flows_1h_agg & src_prefix_1h_agg.
+        Step A: refreshes the recent 3-hour window (current + previous 2 hours).
+        Step B: backfills up to max_days_per_call un-rolled historical UTC days (newest first),
+                releasing the write lock between day chunks so live ingestion never stalls.
+        """
+        if self.read_only:
+            return {"status": "SKIPPED"}
+        t0 = time.time()
+        days_backfilled = 0
+        remaining_unrolled = 0
+        max_days = max(1, int(max_days_per_call))
+
+        try:
+            # Step A: Refresh live recent hours [now_hour - 2h, now_hour + 1h)
+            now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+            cur_hour = now_utc.replace(minute=0, second=0, microsecond=0)
+            live_start = (cur_hour - datetime.timedelta(hours=2)).strftime("%Y-%m-%d %H:%M:%S")
+            live_end = (cur_hour + datetime.timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+            with self._rwlock.write_lock():
+                cur = self.con.cursor()
+                try:
+                    self._rollup_window_locked(cur, live_start, live_end)
+                finally:
+                    try:
+                        cur.close()
+                    except Exception:
+                        pass
+
+            # Step B: Discover UTC days that have ANY un-rolled hour (newest first) across both 1m rollup tables
+            with self._rwlock.read_lock():
+                cur = self.con.cursor()
+                try:
+                    rows = cur.execute("""
+                        WITH missing_dst AS (
+                            SELECT DISTINCT date_trunc('day', h) AS d FROM (
+                                SELECT DISTINCT date_trunc('hour', timestamp) AS h FROM flows_1m_agg
+                                EXCEPT
+                                SELECT DISTINCT date_trunc('hour', timestamp) AS h FROM flows_1h_agg
+                            )
+                        ),
+                        missing_src AS (
+                            SELECT DISTINCT date_trunc('day', h) AS d FROM (
+                                SELECT DISTINCT date_trunc('hour', timestamp) AS h FROM src_prefix_1m_agg
+                                EXCEPT
+                                SELECT DISTINCT date_trunc('hour', timestamp) AS h FROM src_prefix_1h_agg
+                            )
+                        )
+                        SELECT d FROM (
+                            SELECT d FROM missing_dst
+                            UNION
+                            SELECT d FROM missing_src
+                        )
+                        WHERE d IS NOT NULL
+                        ORDER BY d DESC;
+                    """).fetchall()
+                    missing_days = [r[0] for r in rows if r and r[0] is not None]
+                finally:
+                    try:
+                        cur.close()
+                    except Exception:
+                        pass
+
+            target_days = missing_days[:max_days]
+            remaining_unrolled = max(0, len(missing_days) - len(target_days))
+
+            for day_dt in target_days:
+                if isinstance(day_dt, str):
+                    day_dt = datetime.datetime.fromisoformat(day_dt.replace("Z", "").replace(" ", "T"))
+                day_start = day_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+                day_end = day_start + datetime.timedelta(days=1)
+                s_str = day_start.strftime("%Y-%m-%d %H:%M:%S")
+                e_str = day_end.strftime("%Y-%m-%d %H:%M:%S")
+                with self._rwlock.write_lock():
+                    cur = self.con.cursor()
+                    try:
+                        self._rollup_window_locked(cur, s_str, e_str)
+                        days_backfilled += 1
+                    finally:
+                        try:
+                            cur.close()
+                        except Exception:
+                            pass
+
+            if days_backfilled > 0:
+                with self._rwlock.write_lock():
+                    cur = self.con.cursor()
+                    try:
+                        cur.execute("CHECKPOINT;")
+                    finally:
+                        try:
+                            cur.close()
+                        except Exception:
+                            pass
+
+            return {
+                "status": "OK",
+                "days_backfilled": days_backfilled,
+                "remaining_unrolled_days": remaining_unrolled,
+                "elapsed_sec": round(time.time() - t0, 2),
+            }
+        except Exception as e:
+            logger.error(f"Hourly rollup failed: {e}")
+            return {
+                "status": "ERROR",
+                "error": str(e),
+                "days_backfilled": days_backfilled,
+                "remaining_unrolled_days": remaining_unrolled,
+                "elapsed_sec": round(time.time() - t0, 2),
+            }
+
+    def get_retention_stats(self) -> Dict[str, Any]:
+        """Returns live row counts, oldest/newest UTC timestamps, unrolled days, and DB size MB."""
+        def _fmt_ts(val: Any) -> Optional[str]:
+            if val is None:
+                return None
+            if hasattr(val, "strftime"):
+                return val.strftime("%Y-%m-%dT%H:%M:%SZ")
+            return str(val)
+
+        tables = ("raw_flows", "flows_1m_agg", "flows_1h_agg", "src_prefix_1m_agg", "src_prefix_1h_agg")
+        stats: Dict[str, Any] = {}
+        unrolled_days = 0
+        with self._rwlock.read_lock():
+            cur = self.con.cursor()
+            try:
+                for tbl in tables:
+                    try:
+                        row = cur.execute(
+                            f"SELECT COUNT(*), MIN(timestamp), MAX(timestamp) FROM {tbl};"
+                        ).fetchone()
+                        cnt = int(row[0] or 0) if row else 0
+                        min_ts = row[1] if row else None
+                        max_ts = row[2] if row else None
+                        span_days = 0.0
+                        if min_ts is not None and max_ts is not None:
+                            try:
+                                span_days = round(max(0.0, (max_ts - min_ts).total_seconds()) / 86400.0, 2)
+                            except Exception:
+                                span_days = 0.0
+                        stats[tbl] = {
+                            "rows": cnt,
+                            "oldest": _fmt_ts(min_ts),
+                            "newest": _fmt_ts(max_ts),
+                            "span_days": span_days,
+                        }
+                    except Exception as e:
+                        stats[tbl] = {"rows": 0, "oldest": None, "newest": None, "span_days": 0.0, "error": str(e)}
+
+                try:
+                    u_row = cur.execute("""
+                        WITH missing_dst AS (
+                            SELECT DISTINCT date_trunc('day', h) AS d FROM (
+                                SELECT DISTINCT date_trunc('hour', timestamp) AS h FROM flows_1m_agg
+                                EXCEPT
+                                SELECT DISTINCT date_trunc('hour', timestamp) AS h FROM flows_1h_agg
+                            )
+                        ),
+                        missing_src AS (
+                            SELECT DISTINCT date_trunc('day', h) AS d FROM (
+                                SELECT DISTINCT date_trunc('hour', timestamp) AS h FROM src_prefix_1m_agg
+                                EXCEPT
+                                SELECT DISTINCT date_trunc('hour', timestamp) AS h FROM src_prefix_1h_agg
+                            )
+                        )
+                        SELECT COUNT(*) FROM (
+                            SELECT d FROM missing_dst
+                            UNION
+                            SELECT d FROM missing_src
+                        ) WHERE d IS NOT NULL;
+                    """).fetchone()
+                    unrolled_days = int(u_row[0] or 0) if u_row else 0
+                except Exception:
+                    unrolled_days = 0
+            finally:
+                try:
+                    cur.close()
+                except Exception:
+                    pass
+
+        db_size_mb = 0.0
+        try:
+            if os.path.exists(self.db_path):
+                db_size_mb = round(os.path.getsize(self.db_path) / (1024.0 * 1024.0), 2)
+        except Exception:
+            db_size_mb = 0.0
+
+        return {
+            "tables": stats,
+            "unrolled_days": unrolled_days,
+            "db_size_mb": db_size_mb,
+        }
+
+    def prune_old_flows(
+        self,
+        raw_retention_hours: int = 2,
+        agg_1m_retention_days: int = 7,
+        agg_retention_days: int = 90,
+    ) -> Dict[str, Any]:
+        """
+        3-tier safe retention pruning:
+        - raw_flows trimmed beyond raw_retention_hours.
+        - flows_1m_agg / src_prefix_1m_agg trimmed beyond agg_1m_retention_days ONLY for UTC days
+          already safely rolled up in flows_1h_agg / src_prefix_1h_agg (zero data loss!).
+        - All rollup tables hard-trimmed beyond agg_retention_days.
+        """
         if self.read_only:
             return {"status": "SKIPPED"}
         now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
         raw_cutoff = (now_utc - datetime.timedelta(hours=max(1, int(raw_retention_hours)))).strftime("%Y-%m-%d %H:%M:%S")
+        agg_1m_cutoff = (now_utc - datetime.timedelta(days=max(1, int(agg_1m_retention_days)))).strftime("%Y-%m-%d %H:%M:%S")
         agg_cutoff = (now_utc - datetime.timedelta(days=max(1, int(agg_retention_days)))).strftime("%Y-%m-%d %H:%M:%S")
         with self._rwlock.write_lock():
             cur = self.con.cursor()
             try:
+                pruned = False
+
                 has_old_raw = bool(cur.execute(f"SELECT 1 FROM raw_flows WHERE timestamp < TIMESTAMP '{raw_cutoff}' LIMIT 1;").fetchone())
-                has_old_agg = bool(cur.execute(f"SELECT 1 FROM flows_1m_agg WHERE timestamp < TIMESTAMP '{agg_cutoff}' LIMIT 1;").fetchone())
-                has_old_src = False
-                try:
-                    has_old_src = bool(cur.execute(f"SELECT 1 FROM src_prefix_1m_agg WHERE timestamp < TIMESTAMP '{agg_cutoff}' LIMIT 1;").fetchone())
-                except Exception:
-                    pass
                 if has_old_raw:
                     cur.execute(f"DELETE FROM raw_flows WHERE timestamp < TIMESTAMP '{raw_cutoff}';")
-                if has_old_agg:
-                    cur.execute(f"DELETE FROM flows_1m_agg WHERE timestamp < TIMESTAMP '{agg_cutoff}';")
-                if has_old_src:
-                    cur.execute(f"DELETE FROM src_prefix_1m_agg WHERE timestamp < TIMESTAMP '{agg_cutoff}';")
-                if has_old_raw or has_old_agg or has_old_src:
+                    pruned = True
+
+                # Safely prune 1m dst rollup only for days already present in flows_1h_agg
+                has_safe_1m = bool(cur.execute(f"""
+                    SELECT 1 FROM flows_1m_agg
+                    WHERE timestamp < TIMESTAMP '{agg_1m_cutoff}'
+                      AND date_trunc('day', timestamp) IN (
+                          SELECT DISTINCT date_trunc('day', timestamp) FROM flows_1h_agg
+                      )
+                    LIMIT 1;
+                """).fetchone())
+                if has_safe_1m:
+                    cur.execute(f"""
+                        DELETE FROM flows_1m_agg
+                        WHERE timestamp < TIMESTAMP '{agg_1m_cutoff}'
+                          AND date_trunc('day', timestamp) IN (
+                              SELECT DISTINCT date_trunc('day', timestamp) FROM flows_1h_agg
+                          );
+                    """)
+                    pruned = True
+
+                # Safely prune 1m src rollup only for days already present in src_prefix_1h_agg
+                has_safe_src_1m = bool(cur.execute(f"""
+                    SELECT 1 FROM src_prefix_1m_agg
+                    WHERE timestamp < TIMESTAMP '{agg_1m_cutoff}'
+                      AND date_trunc('day', timestamp) IN (
+                          SELECT DISTINCT date_trunc('day', timestamp) FROM src_prefix_1h_agg
+                      )
+                    LIMIT 1;
+                """).fetchone())
+                if has_safe_src_1m:
+                    cur.execute(f"""
+                        DELETE FROM src_prefix_1m_agg
+                        WHERE timestamp < TIMESTAMP '{agg_1m_cutoff}'
+                          AND date_trunc('day', timestamp) IN (
+                              SELECT DISTINCT date_trunc('day', timestamp) FROM src_prefix_1h_agg
+                          );
+                    """)
+                    pruned = True
+
+                # Hard retention ceiling across all rollup tiers (agg_retention_days)
+                for tbl in ("flows_1m_agg", "src_prefix_1m_agg", "flows_1h_agg", "src_prefix_1h_agg"):
+                    try:
+                        has_expired = bool(cur.execute(f"SELECT 1 FROM {tbl} WHERE timestamp < TIMESTAMP '{agg_cutoff}' LIMIT 1;").fetchone())
+                        if has_expired:
+                            cur.execute(f"DELETE FROM {tbl} WHERE timestamp < TIMESTAMP '{agg_cutoff}';")
+                            pruned = True
+                    except Exception:
+                        pass
+
+                if pruned:
                     cur.execute("CHECKPOINT;")
-                return {"status": "OK", "raw_cutoff": raw_cutoff, "agg_cutoff": agg_cutoff, "pruned": has_old_raw or has_old_agg or has_old_src}
+                return {
+                    "status": "OK",
+                    "raw_cutoff": raw_cutoff,
+                    "agg_1m_cutoff": agg_1m_cutoff,
+                    "agg_cutoff": agg_cutoff,
+                    "pruned": pruned,
+                }
             except Exception as e:
                 logger.error(f"Retention prune failed: {e}")
                 return {"status": "ERROR", "error": str(e)}
@@ -690,6 +1063,11 @@ class DuckDBStorageEngine(BaseStorageEngine):
                 cur.execute("DELETE FROM flows_1m_agg;")
                 try:
                     cur.execute("DELETE FROM src_prefix_1m_agg;")
+                except Exception:
+                    pass
+                try:
+                    cur.execute("DELETE FROM flows_1h_agg;")
+                    cur.execute("DELETE FROM src_prefix_1h_agg;")
                 except Exception:
                     pass
                 cur.execute("DELETE FROM flows_5m_rollup;")

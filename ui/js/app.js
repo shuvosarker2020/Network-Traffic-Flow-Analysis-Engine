@@ -178,6 +178,7 @@ function startAuthenticatedApp(user) {
   if (!authBootstrapped) {
     authBootstrapped = true;
     initWebSocket();
+    loadRetentionStatus();
     if (user.role === 'admin') {
       pollAttackStatus();
     }
@@ -1491,6 +1492,7 @@ let patRootLogic = 'AND';
 let patLogicGroups = [];
 
 async function loadPatternStudio() {
+  loadRetentionStatus();
   try {
     const res = await fetch('/api/v1/pattern/options');
     const opts = await res.json();
@@ -1784,6 +1786,11 @@ function toggleCustomDatePicker() {
   }
 }
 
+function _fmtLocalDatetimeInput(d) {
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 function setPatternDatePreset(preset) {
   const startEl = document.getElementById('pat-start-datetime');
   const endEl = document.getElementById('pat-end-datetime');
@@ -1795,18 +1802,33 @@ function setPatternDatePreset(preset) {
   if (customContainer) customContainer.classList.remove('hidden');
   if (badgeEl) badgeEl.classList.remove('hidden');
 
+  const now = new Date();
+  const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0);
+  const endOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 0);
+
   if (preset === 'today') {
-    startEl.value = '2026-10-30T00:00';
-    endEl.value = '2026-10-30T23:59';
+    startEl.value = _fmtLocalDatetimeInput(startOfDay(now));
+    endEl.value = _fmtLocalDatetimeInput(endOfDay(now));
   } else if (preset === 'yesterday') {
-    startEl.value = '2026-10-29T00:00';
-    endEl.value = '2026-10-29T23:59';
+    const y = new Date(now.getTime() - 86400000);
+    startEl.value = _fmtLocalDatetimeInput(startOfDay(y));
+    endEl.value = _fmtLocalDatetimeInput(endOfDay(y));
   } else if (preset === 'last7d') {
-    startEl.value = '2026-10-23T00:00';
-    endEl.value = '2026-10-30T23:59';
+    const s = new Date(now.getTime() - 7 * 86400000);
+    startEl.value = _fmtLocalDatetimeInput(startOfDay(s));
+    endEl.value = _fmtLocalDatetimeInput(now);
+  } else if (preset === 'last15d') {
+    const s = new Date(now.getTime() - 15 * 86400000);
+    startEl.value = _fmtLocalDatetimeInput(startOfDay(s));
+    endEl.value = _fmtLocalDatetimeInput(now);
   } else if (preset === 'last30d') {
-    startEl.value = '2026-10-01T00:00';
-    endEl.value = '2026-10-30T23:59';
+    const s = new Date(now.getTime() - 30 * 86400000);
+    startEl.value = _fmtLocalDatetimeInput(startOfDay(s));
+    endEl.value = _fmtLocalDatetimeInput(now);
+  } else if (preset === 'last90d') {
+    const s = new Date(now.getTime() - 90 * 86400000);
+    startEl.value = _fmtLocalDatetimeInput(startOfDay(s));
+    endEl.value = _fmtLocalDatetimeInput(now);
   }
 }
 
@@ -1883,13 +1905,25 @@ async function executePatternQuery() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...reqBody, lightweight: true })
-      }, 60000),
+      }, 120000),
       fetchWithTimeout('/api/v1/pattern/multiview', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(reqBody)
-      }, 60000)
+      }, 120000)
     ]);
+
+    if (!queryRes.ok || !multiRes.ok) {
+      const badRes = !multiRes.ok ? multiRes : queryRes;
+      let errDetail = `HTTP ${badRes.status}`;
+      try {
+        const errJson = await badRes.json();
+        if (errJson.error || errJson.detail) errDetail += `: ${errJson.error || errJson.detail}`;
+      } catch (_) {}
+      setQueryStatus('error', `Pattern query failed (${errDetail})`);
+      showToast(`Pattern query failed (${errDetail})`, 'error');
+      return;
+    }
 
     const data = await queryRes.json();
     const multiview = await multiRes.json();
@@ -1993,12 +2027,15 @@ async function executePatternQuery() {
         </tr>
       `).join('') || '<tr><td colspan="6" class="py-4 text-center text-slate-500">No matching flows for current criteria</td></tr>';
     }
-    setQueryStatus('complete', 'Pattern analysis complete', (performance.now() - t0) / 1000);
+    const tierSrc = multiview.data_source || data.data_source || '';
+    const tierLabel = tierSrc === 'flows_1h_agg' ? ' · 1h Rollup' : (tierSrc === 'flows_1m_agg' ? ' · 1m Rollup' : (tierSrc === 'raw_flows' ? ' · Raw Flows' : ''));
+    setQueryStatus('complete', `Pattern analysis complete${tierLabel}`, (performance.now() - t0) / 1000);
 
   } catch (e) {
     console.error('Pattern query failed:', e);
-    setQueryStatus('error', 'Pattern query failed or timed out');
-    showToast('Failed to execute pattern query', 'error');
+    const reason = (e && e.name === 'AbortError') ? 'timed out (>120s)' : (e && e.message ? e.message : 'network/server error');
+    setQueryStatus('error', `Pattern query failed: ${reason}`);
+    showToast(`Failed to execute pattern query: ${reason}`, 'error');
   }
 }
 
@@ -4606,7 +4643,10 @@ async function loadAdminConfig() {
     document.getElementById('cfg-db-threads').value = cfg.storage?.duckdb?.threads ?? 4;
     document.getElementById('cfg-batch-size').value = cfg.storage?.batch_size ?? 5000;
     document.getElementById('cfg-raw-hours').value = cfg.storage?.raw_retention_hours ?? 2;
+    const agg1mEl = document.getElementById('cfg-agg-1m-days');
+    if (agg1mEl) agg1mEl.value = cfg.storage?.agg_1m_retention_days ?? 7;
     document.getElementById('cfg-agg-days').value = cfg.storage?.retention_days ?? 90;
+    loadRetentionStatus();
     document.getElementById('cfg-snmp-comm').value = cfg.enrichment?.default_snmp_community ?? '';
     document.getElementById('cfg-ddos-mbps').value = cfg.security?.ddos?.volumetric_threshold_mbps ?? 500;
     document.getElementById('cfg-ddos-syn').value = cfg.security?.ddos?.syn_flood_ratio_threshold ?? 0.85;
@@ -4642,6 +4682,7 @@ async function saveAdminConfig() {
       duckdb: { path: 'data/aegisflow.duckdb', threads: parseInt(document.getElementById('cfg-db-threads').value, 10) },
       batch_size: parseInt(document.getElementById('cfg-batch-size').value, 10),
       raw_retention_hours: parseInt(document.getElementById('cfg-raw-hours').value, 10),
+      agg_1m_retention_days: parseInt(document.getElementById('cfg-agg-1m-days')?.value || '7', 10),
       retention_days: parseInt(document.getElementById('cfg-agg-days').value, 10)
     },
     enrichment: {
@@ -4685,8 +4726,74 @@ async function saveAdminConfig() {
       notice.innerText = 'Saved! Server bind host or UDP collector ports were changed — restart the AegisFlow service for those changes to take effect.';
       notice.classList.remove('hidden');
     }
+    loadRetentionStatus();
   } catch (e) {
     showToast('Failed to save configuration', 'error');
+  }
+}
+
+async function loadRetentionStatus() {
+  try {
+    const res = await fetch('/api/v1/system/retention-status');
+    if (!res.ok) return;
+    const data = await res.json();
+    const p = data.policy || {};
+    const s = data.stats || {};
+    const t = s.tables || {};
+    const unrolled = Number(s.unrolled_days || 0);
+    const dbGb = (Number(s.db_size_mb || 0) / 1024).toFixed(2);
+    const h1 = t.flows_1h_agg || {};
+    const m1 = t.flows_1m_agg || {};
+    const hSpan = Number(h1.span_days || 0).toFixed(1);
+    const mSpan = Number(m1.span_days || 0).toFixed(1);
+    const syncTxt = unrolled > 0 ? `<span class="text-amber-300">Rollup syncing: ${unrolled}d pending</span>` : `<span class="text-emerald-400">1h Rollup synced</span>`;
+
+    const banner = document.getElementById('pat-retention-banner');
+    if (banner) {
+      banner.classList.remove('hidden');
+      banner.innerHTML = `<span><i class="fa-solid fa-database text-cyan-400 mr-1"></i>Retention: Raw <b class="text-slate-200">${p.raw_retention_hours ?? 2}h</b> · 1m <b class="text-slate-200">${p.agg_1m_retention_days ?? 7}d</b> (${mSpan}d stored) · 1h <b class="text-slate-200">${p.retention_days ?? 90}d</b> (${hSpan}d stored)</span><span>${syncTxt}</span>`;
+    }
+
+    const summary = document.getElementById('admin-retention-summary');
+    if (summary) {
+      summary.innerHTML = `
+        <div class="flex flex-wrap gap-x-4 gap-y-1">
+          <span>DB Size: <b class="text-slate-200">${dbGb} GB</b></span>
+          <span>raw_flows: <b class="text-slate-200">${Number((t.raw_flows || {}).rows || 0).toLocaleString()}</b></span>
+          <span>1m agg: <b class="text-slate-200">${Number(m1.rows || 0).toLocaleString()}</b> (${mSpan}d)</span>
+          <span>1h agg: <b class="text-emerald-300">${Number(h1.rows || 0).toLocaleString()}</b> (${hSpan}d)</span>
+          <span>src 1h: <b class="text-cyan-300">${Number((t.src_prefix_1h_agg || {}).rows || 0).toLocaleString()}</b></span>
+        </div>
+        <div class="mt-1">${syncTxt}${h1.oldest ? ` · Oldest 1h: ${String(h1.oldest).slice(0, 10)}` : ''}</div>`;
+    }
+  } catch (e) {
+    console.debug('Retention status fetch skipped:', e);
+  }
+}
+
+async function triggerManualHourlyRollup() {
+  const btn = document.getElementById('btn-run-hourly-rollup');
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>Rolling up...</span>';
+  }
+  try {
+    const res = await fetch('/api/v1/system/run-rollup', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || 'Hourly rollup failed', 'error');
+      return;
+    }
+    const r = data.rollup || {};
+    showToast(`Hourly rollup finished: ${r.days_backfilled || 0}d backfilled, ${r.remaining_unrolled_days || 0}d remaining (${r.elapsed_sec || 0}s)`, 'success');
+    loadRetentionStatus();
+  } catch (e) {
+    showToast('Hourly rollup request failed', 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = '<i class="fa-solid fa-layer-group"></i><span>Run Hourly Rollup Now</span>';
+    }
   }
 }
 

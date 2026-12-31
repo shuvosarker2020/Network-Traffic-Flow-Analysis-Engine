@@ -37,7 +37,14 @@ storage:
     database: "aegisflow"
   batch_size: 5000
   flush_interval_seconds: 1.0
+  # 3-Tier Pyramid Retention Policy:
+  # - Tier 1 (raw_retention_hours): exact per-flow records (raw_flows: Src/Dst IP, ports, flags, DSCP)
+  # - Tier 2 (agg_1m_retention_days): 1-minute rollups (flows_1m_agg, src_prefix_1m_agg) for <=48h queries;
+  #   older days are ONLY pruned AFTER they are safely rolled up to Tier 3 hourly rollups.
+  # - Tier 3 (retention_days): 1-hour rollups (flows_1h_agg, src_prefix_1h_agg, ~60x smaller & faster)
+  #   for 7d / 15d / 30d / 90d historical queries (configurable up to 365+ days).
   raw_retention_hours: 2
+  agg_1m_retention_days: 7
   retention_days: 90
 
 enrichment:

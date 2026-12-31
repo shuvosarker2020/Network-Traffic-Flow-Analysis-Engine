@@ -13,19 +13,36 @@ class TopTalkersAnalyzer:
         self.storage = storage
         self._span_cache: Dict[int, tuple] = {}
 
-    def _has_agg(self, minutes: int) -> bool:
+    def _select_table(self, minutes: int) -> str:
+        cutoff = utc_cutoff_sql(minutes=minutes)
+        if minutes > 2880:
+            try:
+                if self.storage.query(f"SELECT 1 AS ok FROM flows_1h_agg WHERE timestamp >= {cutoff} LIMIT 1;"):
+                    return "flows_1h_agg"
+            except Exception:
+                pass
         try:
-            rows = self.storage.query(f"SELECT 1 AS ok FROM flows_1m_agg WHERE timestamp >= {utc_cutoff_sql(minutes=minutes)} LIMIT 1;")
-            return bool(rows)
+            if self.storage.query(f"SELECT 1 AS ok FROM flows_1m_agg WHERE timestamp >= {cutoff} LIMIT 1;"):
+                return "flows_1m_agg"
         except Exception:
-            return False
+            pass
+        if minutes <= 2880:
+            try:
+                if self.storage.query(f"SELECT 1 AS ok FROM flows_1h_agg WHERE timestamp >= {cutoff} LIMIT 1;"):
+                    return "flows_1h_agg"
+            except Exception:
+                pass
+        return "raw_flows"
+
+    def _has_agg(self, minutes: int) -> bool:
+        return self._select_table(minutes) != "raw_flows"
 
     def get_overview_kpis(self, minutes: int = 60, user_scope: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Calculates total bandwidth, packets, active flows, and device counts using actual active flow span."""
         max_sec = max(60, minutes * 60)
         cutoff = utc_cutoff_sql(minutes=minutes)
-        use_agg = (not scope_requires_raw_flows(user_scope)) and self._has_agg(minutes)
-        src_table = "flows_1m_agg" if use_agg else "raw_flows"
+        src_table = "raw_flows" if scope_requires_raw_flows(user_scope) else self._select_table(minutes)
+        use_agg = src_table != "raw_flows"
         cnt_expr = "COALESCE(SUM(flow_count), 0)" if use_agg else "COUNT(*)"
         uniq_src_expr = "APPROX_COUNT_DISTINCT(src_as)" if use_agg else "APPROX_COUNT_DISTINCT(src_ip)"
         uniq_dst_expr = "APPROX_COUNT_DISTINCT(dst_prefix24)" if use_agg else "APPROX_COUNT_DISTINCT(dst_ip)"
@@ -87,8 +104,8 @@ class TopTalkersAnalyzer:
                 return cached[1]
         max_sec = max(60, minutes * 60)
         cutoff = utc_cutoff_sql(minutes=minutes)
-        use_agg = (not scope_requires_raw_flows(user_scope)) and self._has_agg(minutes)
-        src_table = "flows_1m_agg" if use_agg else "raw_flows"
+        src_table = "raw_flows" if scope_requires_raw_flows(user_scope) else self._select_table(minutes)
+        use_agg = src_table != "raw_flows"
         scope_sql = build_user_scope_sql(user_scope, use_agg=use_agg)
         where_sql = f"timestamp >= {cutoff}" + (f" AND {scope_sql}" if scope_sql else "")
         rows = self.storage.query(
@@ -193,8 +210,8 @@ class TopTalkersAnalyzer:
 
     def get_top_applications(self, limit: int = 10, minutes: int = 60, user_scope: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
         span = self._get_active_span(minutes, user_scope=user_scope)
-        use_agg = (not scope_requires_raw_flows(user_scope)) and self._has_agg(minutes)
-        src_table = "flows_1m_agg" if use_agg else "raw_flows"
+        src_table = "raw_flows" if scope_requires_raw_flows(user_scope) else self._select_table(minutes)
+        use_agg = src_table != "raw_flows"
         cnt_expr = "COALESCE(SUM(flow_count), 0)" if use_agg else "COUNT(*)"
         scope_sql = build_user_scope_sql(user_scope, use_agg=use_agg)
         where_sql = f"timestamp >= {utc_cutoff_sql(minutes=minutes)}" + (f" AND {scope_sql}" if scope_sql else "")
@@ -215,8 +232,8 @@ class TopTalkersAnalyzer:
         return self.storage.query(sql)
 
     def get_direction_breakdown(self, minutes: int = 60, user_scope: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
-        use_agg = (not scope_requires_raw_flows(user_scope)) and self._has_agg(minutes)
-        src_table = "flows_1m_agg" if use_agg else "raw_flows"
+        src_table = "raw_flows" if scope_requires_raw_flows(user_scope) else self._select_table(minutes)
+        use_agg = src_table != "raw_flows"
         scope_sql = build_user_scope_sql(user_scope, use_agg=use_agg)
         where_sql = f"timestamp >= {utc_cutoff_sql(minutes=minutes)}" + (f" AND {scope_sql}" if scope_sql else "")
         sql = f"""
@@ -232,8 +249,10 @@ class TopTalkersAnalyzer:
 
     def get_throughput_timeseries(self, minutes: int = 60, interval_sec: int = 60, user_scope: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
         """Time-series throughput for dashboard graphs."""
-        use_agg = (not scope_requires_raw_flows(user_scope)) and self._has_agg(minutes)
-        src_table = "flows_1m_agg" if use_agg else "raw_flows"
+        src_table = "raw_flows" if scope_requires_raw_flows(user_scope) else self._select_table(minutes)
+        use_agg = src_table != "raw_flows"
+        if src_table == "flows_1h_agg":
+            interval_sec = max(3600, interval_sec)
         cnt_expr = "COALESCE(SUM(flow_count), 0)" if use_agg else "COUNT(*)"
         scope_sql = build_user_scope_sql(user_scope, use_agg=use_agg)
         where_sql = f"timestamp >= {utc_cutoff_sql(minutes=minutes)}" + (f" AND {scope_sql}" if scope_sql else "")
